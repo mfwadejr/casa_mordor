@@ -1,0 +1,89 @@
+# Cubicle Hotel for ZimaOS / CasaOS
+# Install: ZimaOS dashboard > App Store > "+" (Custom Install) > Import > paste this file.
+# Data (reservations, accounts, settings) lives in /DATA/AppData/cubicle-hotel/data
+# and survives updates. Open http://<your-zima-ip>:8686 after install; the first visit
+# asks you to create the administrator account.
+name: cubicle-hotel
+services:
+  cubicle-hotel:
+    image: ghcr.io/mfwadejr/casa_mordor:latest
+    container_name: cubicle-hotel
+    restart: unless-stopped
+    network_mode: bridge
+    ports:
+      - target: 8080
+        published: "8686"
+        protocol: tcp
+    volumes:
+      - type: bind
+        source: /DATA/AppData/$AppID/data
+        target: /data
+    environment:
+      TZ: $TZ
+      # First start only; change later in Admin > Booking rules
+      OPEN_HOUR: "7"
+      CLOSE_HOUR: "19"
+      MAX_DAYS_AHEAD: "60"
+    cpu_shares: 50
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8080/api/health')"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+    x-casaos:
+      envs:
+        - container: TZ
+          description:
+            en_us: Time zone used for booking hours (e.g. America/New_York)
+        - container: OPEN_HOUR
+          description:
+            en_us: Opening hour for bookings, 0-23 (first start only)
+        - container: CLOSE_HOUR
+          description:
+            en_us: Closing hour for bookings, 1-24 (first start only)
+        - container: MAX_DAYS_AHEAD
+          description:
+            en_us: How many days ahead people can book (first start only)
+      ports:
+        - container: "8080"
+          description:
+            en_us: Web interface
+      volumes:
+        - container: /data
+          description:
+            en_us: Reservations database (accounts, bookings, settings)
+
+x-casaos:
+  architectures:
+    - amd64
+    - arm64
+  main: cubicle-hotel
+  store_app_id: cubicle-hotel
+  category: Utilities
+  author: mfwadejr
+  developer: mfwadejr
+  title:
+    en_us: Cubicle Hotel
+  tagline:
+    en_us: Reserve hoteling workstations on an interactive floor plan
+  description:
+    en_us: >-
+      Cubicle Hotel is a workspace reservation system for shared (hoteling) desks.
+      Click a space on the floor plan, pick a date and hours, and it's booked.
+      Includes a day roster, sign-in accounts, organizations with priority booking,
+      assigned and out-of-service spaces, closures, usage reports, and an admin area.
+  icon: https://raw.githubusercontent.com/mfwadejr/casa_mordor/main/icon.png
+  thumbnail: https://raw.githubusercontent.com/mfwadejr/casa_mordor/main/icon.png
+  screenshot_link: []
+  index: /
+  port_map: "8686"
+  scheme: http
+  tips:
+    before_install:
+      en_us: >-
+        After installing, open the app. The first visit shows "Set up Cubicle Hotel",
+        where you create the administrator account. Do this straight away.

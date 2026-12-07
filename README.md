@@ -42,6 +42,13 @@ docker login ghcr.io -u mfwadejr
 
 To update later: `docker compose pull && docker compose up -d`. Your data stays on the `cubicle-data` volume.
 
+## Install on ZimaOS / CasaOS
+
+Use [`zimaos/docker-compose.yml`](zimaos/docker-compose.yml): in the ZimaOS dashboard open the
+**App Store**, click **+** › **Custom Install**, choose **Import**, paste the file, and install.
+The app opens on port **8686** and keeps its data in `/DATA/AppData/cubicle-hotel/data`.
+Updating the app in ZimaOS pulls the newest `latest` image; your data stays put.
+
 ## First start
 
 Open the app in a browser right after the first `docker compose up`. It shows **Set up Cubicle Hotel**:
