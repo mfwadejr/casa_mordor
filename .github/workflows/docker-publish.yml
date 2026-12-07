@@ -36,13 +36,13 @@ jobs:
       - name: Smoke test
         run: |
           sudo mkdir -p /tmp/appdata/data && sudo chown root:root /tmp/appdata/data
-          docker run -d --name t -p 8080:8080 -v /tmp/appdata/data:/data cubicle-hotel:test
+          docker run -d --name smoke -p 8080:8080 -v /tmp/appdata/data:/data cubicle-hotel:test
           for i in $(seq 1 30); do curl -fs http://localhost:8080/api/health && break; sleep 1; done
           echo; curl -fsS http://localhost:8080/api/health; echo
           curl -fsS http://localhost:8080/api/config | head -c 300; echo
-          docker top t -o user,pid,args
+          docker top smoke -o user,pid,args
           sudo test -f /tmp/appdata/data/reservations.db
-          docker logs t
+          docker logs smoke
 
       - name: Log in to GitHub Container Registry
         if: github.event_name != 'pull_request'
