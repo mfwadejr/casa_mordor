@@ -1179,7 +1179,7 @@
       <span class="to">to</span>
       <select data-sh="end" aria-label="Ends">${shiftTimeOpts(sh.end || "15:00", true)}</select>
       <span class="night off">overnight</span>
-      <button type="button" class="sm-btn danger" data-sh-del aria-label="Remove shift">Remove</button></div>`;
+      <button type="button" class="sm-btn danger" data-sh-del aria-label="Remove shift" title="Remove shift">&times;</button></div>`;
   }
   function syncShiftRows() {
     document.querySelectorAll("#shiftList .shift-row").forEach((r) => {

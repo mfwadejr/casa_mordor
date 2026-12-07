@@ -600,9 +600,12 @@ body.modal-open { overflow: hidden; }
 .quick button small { font-size: 11px; color: var(--muted); }
 .quick button:disabled { opacity: .45; cursor: not-allowed; }
 .quick button:disabled:hover { border-color: var(--line); }
-.settings-grid fieldset.span-all { grid-column: 1 / -1; }
+.settings-grid { grid-auto-flow: row dense; }
+.settings-grid fieldset.span-all { grid-column: span 2; }
+@media (max-width: 760px) { .settings-grid fieldset.span-all { grid-column: auto; } }
 .shift-list { display: flex; flex-direction: column; gap: 8px; }
-.shift-row { display: grid; grid-template-columns: minmax(120px, 1fr) 150px auto 170px 80px auto; align-items: center; gap: 8px; }
+.shift-row { display: grid; grid-template-columns: minmax(80px, 150px) minmax(104px, 130px) auto minmax(104px, 130px) 74px 30px; align-items: center; gap: 8px; }
+.shift-row [data-sh-del] { width: 30px; height: 30px; padding: 0; font-size: 18px; line-height: 1; }
 .shift-row .to { font-size: 12px; color: var(--muted); }
 .shift-row .night { font-size: 11px; font-weight: 700; color: #5b32c2; background: #f3effd; border: 1px solid #c9b8f3; border-radius: 99px; padding: 1px 8px; justify-self: start; }
 .shift-row .night.off { visibility: hidden; }
