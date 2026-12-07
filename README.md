@@ -97,6 +97,13 @@ Nobody is emailed (no mail server is configured).
 | Admin | Everything, any space at any time, plus the Admin area. |
 
 **Membership** is the organization on a person's account (chosen at sign-up, editable by admins in Users).
+**Spaces:** pick each organization's cubes with **Choose spaces** on its row in Admin › Organizations
+(or bulk-assign in Admin › Spaces).
+**Group admins:** on the same row, **Group admins › Choose** nominates people who can book and cancel on
+behalf of that organization's members. When booking they get a **Book for** list of those members; the
+booking is in the member's name, follows the member's rules, and records who made it.
+**Time zone:** set in Admin › Booking rules › General. All dates and hours use it, so the app shows the
+right time even when the server or container runs on UTC.
 **Additional organizations:** in Admin > Users > Edit, pick one or many organizations under *Can also book for*.
 The person is then treated as a member of each one (books its spaces even when restricted, and gets members'
 priority). They show as `+ NAME` chips next to the primary organization in the Users table.

@@ -20,6 +20,7 @@ import threading
 import time
 import uuid
 from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
@@ -43,6 +44,37 @@ ALL_SPACES = [f"T0{n}" for n in range(25, 37)] + ["T049", "T050"]  # T025/T026 s
 OFFICES = set()  # T049/T050 are treated as workstations like the rest
 
 # Default settings (env vars seed them on first start; afterwards edit in Admin)
+# ----- time zone -----
+# Containers often start without a time zone (ZimaOS can leave TZ empty), which makes the
+# clock read as UTC. The admin-chosen zone in Booking rules is used for every date/time.
+def _valid_tz(name):
+    try:
+        return bool(name) and ZoneInfo(name) is not None
+    except (ZoneInfoNotFoundError, ValueError):
+        return False
+
+
+DEFAULT_TZ = os.environ.get("TZ", "").strip()
+if not _valid_tz(DEFAULT_TZ):
+    DEFAULT_TZ = "America/New_York"
+_tz = ZoneInfo(DEFAULT_TZ)
+
+
+def set_tz(name):
+    global _tz
+    if _valid_tz(name):
+        _tz = ZoneInfo(name)
+
+
+def now_local():
+    """Current wall-clock time in the configured zone (naive, like the rest of the app)."""
+    return datetime.now(_tz).replace(tzinfo=None)
+
+
+def today_local():
+    return now_local().date()
+
+
 DEFAULT_SETTINGS = {
     "open_hour": int(os.environ.get("OPEN_HOUR", "7")),
     "close_hour": int(os.environ.get("CLOSE_HOUR", "19")),
@@ -57,12 +89,13 @@ DEFAULT_SETTINGS = {
     "outsider_days_ahead": 1,         # non-members may book an organization's space this many days ahead
     "roster_days": 5,                 # default range shown in the roster
     "site_name": "West Wing",
+    "timezone": DEFAULT_TZ,           # all dates and times (booking hours, "today") use this zone
 }
 SETTING_RULES = {
     "open_hour": (int, 0, 23), "close_hour": (int, 1, 24),
     "slot_minutes": (int, 15, 60), "max_days_ahead": (int, 1, 365),
     "max_hours_per_booking": (int, 0, 24), "max_upcoming_per_person": (int, 0, 100),
-    "weekends_open": (int, 0, 1), "allow_multiple_per_person": (int, 0, 1), "restrict_org_spaces": (int, 0, 1), "allow_self_registration": (int, 0, 1), "outsider_days_ahead": (int, 0, 365), "roster_days": (int, 1, 31), "site_name": (str, 1, 60),
+    "weekends_open": (int, 0, 1), "allow_multiple_per_person": (int, 0, 1), "restrict_org_spaces": (int, 0, 1), "allow_self_registration": (int, 0, 1), "outsider_days_ahead": (int, 0, 365), "roster_days": (int, 1, 31), "site_name": (str, 1, 60), "timezone": (str, 1, 64),
 }
 
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
@@ -119,6 +152,9 @@ def init_db():
         if "assigned_user_id" not in cols:
             conn.execute("ALTER TABLE seats ADD COLUMN assigned_user_id TEXT")
         rcols = {r["name"] for r in conn.execute("PRAGMA table_info(reservations)")}
+        if "booked_by_id" not in rcols:   # set when someone books on another person's behalf
+            conn.execute("ALTER TABLE reservations ADD COLUMN booked_by_id TEXT")
+            conn.execute("ALTER TABLE reservations ADD COLUMN booked_by TEXT")
         if "user_id" not in rcols:
             conn.execute("ALTER TABLE reservations ADD COLUMN user_id TEXT")
             conn.execute("ALTER TABLE reservations ADD COLUMN username TEXT")
@@ -128,6 +164,9 @@ def init_db():
             conn.execute("ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0")
         if "can_book_any" not in ucols:
             conn.execute("ALTER TABLE users ADD COLUMN can_book_any INTEGER NOT NULL DEFAULT 0")
+        if "manages_orgs" not in ucols:
+            # JSON list of organization ids this person is a group admin for (can book on members' behalf)
+            conn.execute("ALTER TABLE users ADD COLUMN manages_orgs TEXT NOT NULL DEFAULT '[]'")
         if "extra_orgs" not in ucols:
             # JSON list of organization ids this person may also book as a member
             conn.execute("ALTER TABLE users ADD COLUMN extra_orgs TEXT NOT NULL DEFAULT '[]'")
@@ -205,6 +244,34 @@ def extra_org_ids(r):
         return []
 
 
+def managed_org_ids(r):
+    try:
+        v = json.loads(r["manages_orgs"]) if "manages_orgs" in r.keys() and r["manages_orgs"] else []
+        return [str(x) for x in v if isinstance(x, str)]
+    except (ValueError, TypeError):
+        return []
+
+
+def bookable_people(conn, user):
+    """Other people this user may book for: everyone for admins; for a group admin, the members
+    (primary or additional organization) of the organizations they manage."""
+    rows = conn.execute("SELECT * FROM users WHERE disabled=0 AND id<>? "
+                        "ORDER BY first_name COLLATE NOCASE, last_name COLLATE NOCASE", (user["id"],)).fetchall()
+    if user["is_admin"]:
+        return rows
+    mine = set(managed_org_ids(user))
+    if not mine:
+        return []
+    by_name = {r["name"].lower(): r["id"] for r in conn.execute("SELECT id, name FROM organizations")}
+    return [r for r in rows if by_name.get((r["org"] or "").lower()) in mine or mine & set(extra_org_ids(r))]
+
+
+def person_public(r):
+    return {"id": r["id"], "username": r["username"], "name": f"{r['first_name']} {r['last_name']}",
+            "first_name": r["first_name"], "last_name": r["last_name"], "org": r["org"] or "",
+            "extra_orgs": extra_org_ids(r), "is_admin": bool(r["is_admin"]), "can_book_any": bool(r["can_book_any"])}
+
+
 def clean_extra_orgs(conn, value):
     if not isinstance(value, list):
         raise ApiError(400, "Additional organizations must be a list.")
@@ -225,7 +292,7 @@ def user_public(r):
             "org": r["org"] or "", "must_change": bool(r["must_change"]),
             "is_admin": bool(r["is_admin"]) if "is_admin" in r.keys() else False,
             "can_book_any": bool(r["can_book_any"]) if "can_book_any" in r.keys() else False,
-            "extra_orgs": extra_org_ids(r),
+            "extra_orgs": extra_org_ids(r), "manages_orgs": managed_org_ids(r),
             "role": user_role(r)}
 
 
@@ -269,11 +336,18 @@ def check_username(u):
     return u
 
 
-def org_list(conn):
+def org_list(conn, with_managers=False):
     rows = conn.execute(
         "SELECT o.*, (SELECT COUNT(*) FROM seats s WHERE s.org_id=o.id) AS spaces "
         "FROM organizations o ORDER BY o.sort, o.name COLLATE NOCASE").fetchall()
-    return [{"id": r["id"], "name": r["name"], "color": r["color"], "spaces": r["spaces"]} for r in rows]
+    out = [{"id": r["id"], "name": r["name"], "color": r["color"], "spaces": r["spaces"]} for r in rows]
+    if with_managers:
+        users = conn.execute("SELECT id, username, first_name, last_name, manages_orgs FROM users "
+                             "WHERE disabled=0 AND manages_orgs<>'[]'").fetchall()
+        for o in out:
+            o["managers"] = [{"id": u["id"], "username": u["username"], "name": f"{u['first_name']} {u['last_name']}"}
+                             for u in users if o["id"] in managed_org_ids(u)]
+    return out
 
 
 def dn(sid):
@@ -296,6 +370,7 @@ def row_public(r, include_private=False):
         "department": r["department"] or "", "date": r["day"],
         "start": to_hhmm(r["start_min"]), "end": to_hhmm(r["end_min"]),
         "username": (r["username"] if "username" in r.keys() else None) or "",
+        "booked_by": (r["booked_by"] if "booked_by" in r.keys() else None) or "",
     }
     if include_private:
         out.update(email=r["email"], notes=r["notes"] or "", created_at=r["created_at"],
@@ -344,14 +419,14 @@ def validate_booking(conn, p, user):
                 raise ApiError(400, f"{dn(seat_id)} is reserved for {org['name']}. "
                                     f"Ask an administrator if you need to book it.")
             # priority: members get first pick; others may only book close to the date
-            ahead = (d - date.today()).days
+            ahead = (d - today_local()).days
             if not is_admin and ahead > cfg["outsider_days_ahead"]:
                 n = cfg["outsider_days_ahead"]
                 when = "on the day" if n == 0 else ("the day before or on the day" if n == 1 else f"up to {n} days ahead")
                 opens = (d - timedelta(days=n)).strftime("%a %b %-d")
                 raise ApiError(400, f"{dn(seat_id)} belongs to {org['name']}, whose members get priority. "
                                     f"Others can book it {when} (from {opens}).")
-    today = date.today()
+    today = today_local()
     if d < today:
         raise ApiError(400, "Reservations can't be made for past dates.")
     if (d - today).days > cfg["max_days_ahead"]:
@@ -374,7 +449,7 @@ def validate_booking(conn, p, user):
     if cfg["max_hours_per_booking"] and not elevated and (e - s) > cfg["max_hours_per_booking"] * 60:
         raise ApiError(400, f"Reservations are limited to {cfg['max_hours_per_booking']} hours.")
     if d == today:
-        now = datetime.now()
+        now = now_local()
         if e <= now.hour * 60 + now.minute:
             raise ApiError(400, "That time window has already passed.")
     if cfg["max_upcoming_per_person"] and not elevated:
@@ -440,7 +515,7 @@ class Handler(SimpleHTTPRequestHandler):
     def _new_session(self, conn, uid):
         tok = secrets.token_urlsafe(32)
         conn.execute("INSERT INTO user_sessions VALUES (?,?,?)", (tok, uid, time.time() + USER_SESSION_DAYS * 86400))
-        conn.execute("UPDATE users SET last_login=? WHERE id=?", (datetime.now().isoformat(timespec="seconds"), uid))
+        conn.execute("UPDATE users SET last_login=? WHERE id=?", (now_local().isoformat(timespec="seconds"), uid))
         return tok
 
     def route(self, method):
@@ -456,6 +531,8 @@ class Handler(SimpleHTTPRequestHandler):
             if method == "GET" and path == "/api/reservations":
                 self.require_user()
                 return self.list_range(q)
+            if method == "GET" and path == "/api/book-for":
+                return self.book_for(self.require_user())
             if method == "GET" and path == "/api/reservations/mine":
                 return self.list_mine(self.require_user())
             if method == "POST" and path == "/api/reservations":
@@ -493,6 +570,9 @@ class Handler(SimpleHTTPRequestHandler):
                     return self.admin_save_org(m.group(1), self.read_json())
                 if method == "DELETE" and m:
                     return self.admin_delete_org(m.group(1))
+                m = re.fullmatch(r"/api/admin/orgs/([0-9a-f]{12})/managers", path)
+                if method == "PUT" and m:
+                    return self.admin_org_managers(m.group(1), self.read_json())
                 if method == "PUT" and path == "/api/admin/settings":
                     return self.admin_settings(self.read_json())
                 if method == "POST" and path == "/api/admin/closures":
@@ -545,19 +625,20 @@ class Handler(SimpleHTTPRequestHandler):
         with db() as conn:
             cfg = get_settings(conn)
             seats = [seat_dict(r) for r in conn.execute("SELECT * FROM seats ORDER BY sort")]
-            orgs = org_list(conn)
+            orgs = org_list(conn, with_managers=True)
             needs_setup = not conn.execute("SELECT 1 FROM users WHERE is_admin=1 AND disabled=0").fetchone()
             closures = [dict(r) for r in conn.execute(
                 "SELECT day, reason FROM closures WHERE day>=? ORDER BY day",
-                ((date.today() - timedelta(days=31)).isoformat(),))]
+                ((today_local() - timedelta(days=31)).isoformat(),))]
         self.send_json(200, {
             "settings": cfg, "open": to_hhmm(cfg["open_hour"] * 60),
             "close": to_hhmm(cfg["close_hour"] * 60), "slot_minutes": cfg["slot_minutes"],
-            "max_days_ahead": cfg["max_days_ahead"], "today": date.today().isoformat(),
+            "max_days_ahead": cfg["max_days_ahead"], "today": today_local().isoformat(),
+            "now": now_local().isoformat(timespec="minutes"), "timezone": cfg["timezone"],
             "seats": seats, "closures": closures, "organizations": orgs, "needs_setup": needs_setup})
 
     def list_range(self, q):
-        start = parse_day(q.get("from") or q.get("date") or date.today().isoformat())
+        start = parse_day(q.get("from") or q.get("date") or today_local().isoformat())
         end = parse_day(q.get("to") or start.isoformat())
         if end < start or (end - start).days > 62:
             raise ApiError(400, "Invalid date range.")
@@ -571,13 +652,30 @@ class Handler(SimpleHTTPRequestHandler):
     def list_mine(self, user):
         with db() as conn:
             rows = conn.execute(
-                "SELECT * FROM reservations WHERE user_id=? AND day>=? ORDER BY day, start_min",
-                (user["id"], date.today().isoformat())).fetchall()
-        self.send_json(200, {"reservations": [row_public(r, True) for r in rows]})
+                "SELECT * FROM reservations WHERE (user_id=? OR booked_by_id=?) AND day>=? ORDER BY day, start_min",
+                (user["id"], user["id"], today_local().isoformat())).fetchall()
+        out = []
+        for r in rows:
+            d = row_public(r, True)
+            d["for_other"] = r["user_id"] != user["id"]   # I booked this for someone else
+            out.append(d)
+        self.send_json(200, {"reservations": out})
+
+    def book_for(self, user):
+        with db() as conn:
+            people = [person_public(r) for r in bookable_people(conn, user)]
+        self.send_json(200, {"people": people})
 
     def create(self, payload, user):
         with _db_lock, db() as conn:
-            b = validate_booking(conn, payload, user)
+            target, booker = user, None
+            fid = str(payload.get("for_user_id") or "").strip()
+            if fid and fid != user["id"]:
+                allowed = {r["id"]: r for r in bookable_people(conn, user)}
+                if fid not in allowed:
+                    raise ApiError(403, "You can only book for members of the organizations you manage.")
+                target, booker = allowed[fid], user
+            b = validate_booking(conn, payload, target)   # the person it's for: their membership and limits apply
             clash = conn.execute(
                 "SELECT start_min, end_min FROM reservations "
                 "WHERE seat_id=? AND day=? AND start_min<? AND end_min>?",
@@ -602,14 +700,16 @@ class Handler(SimpleHTTPRequestHandler):
                 "WHERE user_id=? AND day=? AND start_min<? AND end_min>?",
                 (b["user_id"], b["day"], b["end_min"], b["start_min"])).fetchone()
             if dup:
-                raise ApiError(409, f"You already have {dn(dup['seat_id'])} booked "
+                who = f"{target['first_name']} already has" if booker else "You already have"
+                raise ApiError(409, f"{who} {dn(dup['seat_id'])} booked "
                                f"{to_hhmm(dup['start_min'])}–{to_hhmm(dup['end_min'])} that day.")
             rid = str(uuid.uuid4())
             conn.execute(
                 "INSERT INTO reservations (id, seat_id, name, email, department, day, start_min, end_min, "
-                "notes, created_at, user_id, username) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                "notes, created_at, user_id, username, booked_by_id, booked_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (rid, b["seat_id"], b["name"], "", b["department"], b["day"], b["start_min"], b["end_min"],
-                 b["notes"], datetime.now().isoformat(timespec="seconds"), b["user_id"], b["username"]))
+                 b["notes"], now_local().isoformat(timespec="seconds"), b["user_id"], b["username"],
+                 booker["id"] if booker else None, booker["username"] if booker else None))
             if b["department"]:  # remember an organization only if the account has none yet
                 conn.execute("UPDATE users SET org=? WHERE id=? AND COALESCE(org,'')=''", (b["department"], b["user_id"]))
             row = conn.execute("SELECT * FROM reservations WHERE id=?", (rid,)).fetchone()
@@ -620,8 +720,9 @@ class Handler(SimpleHTTPRequestHandler):
             row = conn.execute("SELECT * FROM reservations WHERE id=?", (rid,)).fetchone()
             if not row:
                 raise ApiError(404, "Reservation not found.")
-            if row["user_id"] != user["id"]:
-                raise ApiError(403, "Only the person who booked can cancel this reservation.")
+            mine = row["user_id"] == user["id"] or row["booked_by_id"] == user["id"]
+            if not mine and not any(p["id"] == row["user_id"] for p in bookable_people(conn, user)):
+                raise ApiError(403, "Only the person it's for, whoever booked it, or their group admin can cancel this reservation.")
             conn.execute("DELETE FROM reservations WHERE id=?", (rid,))
         self.send_json(200, {"cancelled": rid})
 
@@ -645,7 +746,7 @@ class Handler(SimpleHTTPRequestHandler):
                 conn.execute("INSERT INTO users (id, username, first_name, last_name, org, pw_hash, must_change, "
                              "disabled, created_at, is_admin) VALUES (?,?,?,?,?,?,0,0,?,1)",
                              (uid, username, first, last, "", hash_password(pw),
-                              datetime.now().isoformat(timespec="seconds")))
+                              now_local().isoformat(timespec="seconds")))
             tok = self._new_session(conn, uid)
             u = conn.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
         print(f"Administrator account '{username}' created.", flush=True)
@@ -665,7 +766,7 @@ class Handler(SimpleHTTPRequestHandler):
             conn.execute("INSERT INTO users (id, username, first_name, last_name, org, pw_hash, must_change, disabled, "
                          "created_at) VALUES (?,?,?,?,?,?,0,0,?)",
                          (uid, username, first, last, str(p.get("org", "")).strip()[:80], hash_password(pw),
-                          datetime.now().isoformat(timespec="seconds")))
+                          now_local().isoformat(timespec="seconds")))
             tok = self._new_session(conn, uid)
             row = conn.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
         self.send_json(201, {"token": tok, "user": user_public(row)})
@@ -723,7 +824,7 @@ class Handler(SimpleHTTPRequestHandler):
         if "org_id" in p and p["org_id"]:
             if not conn.execute("SELECT 1 FROM organizations WHERE id=?", (p["org_id"],)).fetchone():
                 raise ApiError(400, "Unknown organization.")
-        today = date.today().isoformat()
+        today = today_local().isoformat()
         plan, conflicts = [], 0
         for sid in ids:
             row = conn.execute("SELECT * FROM seats WHERE id=?", (sid,)).fetchone()
@@ -756,7 +857,7 @@ class Handler(SimpleHTTPRequestHandler):
 
     @staticmethod
     def _apply_seat_changes(conn, plan):
-        today, cancelled = date.today().isoformat(), 0
+        today, cancelled = today_local().isoformat(), 0
         for sid, status, assigned_to, note, org_id, assigned_uid in plan:
             if status != "shared":
                 cancelled += conn.execute(
@@ -806,13 +907,33 @@ class Handler(SimpleHTTPRequestHandler):
                 conn.execute("UPDATE organizations SET name=?, color=? WHERE id=?", (name, color, oid))
                 # keep future bookings' organization label in step with a rename
                 conn.execute("UPDATE reservations SET department=? WHERE department=? COLLATE NOCASE AND day>=?",
-                             (name, old["name"], date.today().isoformat()))
+                             (name, old["name"], today_local().isoformat()))
             else:
                 oid = uuid.uuid4().hex[:12]
                 n = conn.execute("SELECT COALESCE(MAX(sort),0)+1 FROM organizations").fetchone()[0]
                 conn.execute("INSERT INTO organizations VALUES (?,?,?,?)", (oid, name, color, n))
             orgs = org_list(conn)
         self.send_json(200, {"id": oid, "organizations": orgs})
+
+    def admin_org_managers(self, oid, p):
+        """Set who is a group admin for this organization (replaces the current list)."""
+        ids = p.get("user_ids")
+        if not isinstance(ids, list):
+            raise ApiError(400, "Choose the group admins.")
+        ids = {str(i) for i in ids}
+        with _db_lock, db() as conn:
+            if not conn.execute("SELECT 1 FROM organizations WHERE id=?", (oid,)).fetchone():
+                raise ApiError(404, "Organization not found.")
+            users = conn.execute("SELECT id, manages_orgs FROM users").fetchall()
+            known = {u["id"] for u in users}
+            if ids - known:
+                raise ApiError(400, "One of the selected people no longer exists. Reload and try again.")
+            for u in users:
+                cur = managed_org_ids(u)
+                new = [x for x in cur if x != oid] + ([oid] if u["id"] in ids else [])
+                if new != cur:
+                    conn.execute("UPDATE users SET manages_orgs=? WHERE id=?", (json.dumps(new), u["id"]))
+        self.send_json(200, {"managers": len(ids)})
 
     def admin_delete_org(self, oid):
         with _db_lock, db() as conn:
@@ -822,12 +943,15 @@ class Handler(SimpleHTTPRequestHandler):
             for u in conn.execute("SELECT id, extra_orgs FROM users WHERE extra_orgs LIKE ?", (f'%"{oid}"%',)).fetchall():
                 conn.execute("UPDATE users SET extra_orgs=? WHERE id=?",
                              (json.dumps([x for x in extra_org_ids(u) if x != oid]), u["id"]))
+            for u in conn.execute("SELECT id, manages_orgs FROM users WHERE manages_orgs LIKE ?", (f'%"{oid}"%',)).fetchall():
+                conn.execute("UPDATE users SET manages_orgs=? WHERE id=?",
+                             (json.dumps([x for x in managed_org_ids(u) if x != oid]), u["id"]))
             orgs = org_list(conn)
         self.send_json(200, {"removed": oid, "unassigned_spaces": n, "organizations": orgs})
 
     # ----- users -----
     def admin_users(self):
-        today = date.today().isoformat()
+        today = today_local().isoformat()
         with db() as conn:
             rows = conn.execute(
                 "SELECT u.*, (SELECT COUNT(*) FROM reservations r WHERE r.user_id=u.id AND r.day>=?) AS upcoming "
@@ -850,7 +974,7 @@ class Handler(SimpleHTTPRequestHandler):
             conn.execute("INSERT INTO users (id, username, first_name, last_name, org, pw_hash, must_change, disabled, "
                          "created_at, is_admin, can_book_any, extra_orgs) VALUES (?,?,?,?,?,?,1,0,?,?,?,?)",
                          (uid, username, first, last, str(p.get("org", "")).strip()[:80], hash_password(pw),
-                          datetime.now().isoformat(timespec="seconds"),
+                          now_local().isoformat(timespec="seconds"),
                           *ROLES.get(p.get("role") or ("admin" if p.get("is_admin") else "user"), (0, 0)), extra))
         self.send_json(201, {"id": uid, "username": username, "temp_password": pw})
 
@@ -899,7 +1023,7 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_json(200, {"ok": True})
 
     def admin_delete_user(self, uid):
-        today = date.today().isoformat()
+        today = today_local().isoformat()
         with _db_lock, db() as conn:
             row = conn.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
             if not row:
@@ -932,6 +1056,8 @@ class Handler(SimpleHTTPRequestHandler):
                 v = str(v).strip()
                 if not lo <= len(v) <= hi:
                     raise ApiError(400, f"{k} must be {lo}–{hi} characters.")
+                if k == "timezone" and not _valid_tz(v):
+                    raise ApiError(400, f"{v} isn't a time zone I recognise. Pick one from the list.")
             clean[k] = v
         with _db_lock, db() as conn:
             merged = {**get_settings(conn), **clean}
@@ -941,6 +1067,8 @@ class Handler(SimpleHTTPRequestHandler):
                 raise ApiError(400, "Time increment must be 15, 30 or 60 minutes.")
             for k, v in clean.items():
                 conn.execute("INSERT OR REPLACE INTO settings VALUES (?,?)", (k, json.dumps(v)))
+            if "timezone" in clean:
+                set_tz(clean["timezone"])
             cfg = get_settings(conn)
         self.send_json(200, {"settings": cfg})
 
@@ -961,7 +1089,7 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_json(200, {"removed": day})
 
     def _admin_query(self, q):
-        start = parse_day(q.get("from") or date.today().isoformat(), "from date")
+        start = parse_day(q.get("from") or today_local().isoformat(), "from date")
         end = parse_day(q.get("to") or (start + timedelta(days=30)).isoformat(), "to date")
         if end < start:
             raise ApiError(400, "The end date is before the start date.")
@@ -1010,7 +1138,7 @@ class Handler(SimpleHTTPRequestHandler):
         self.wfile.write(body)
 
     def admin_usage(self, q):
-        end = parse_day(q.get("to") or date.today().isoformat(), "to date")
+        end = parse_day(q.get("to") or today_local().isoformat(), "to date")
         start = parse_day(q.get("from") or (end - timedelta(days=29)).isoformat(), "from date")
         if end < start or (end - start).days > 366:
             raise ApiError(400, "Invalid date range.")
@@ -1107,7 +1235,8 @@ class Server(ThreadingHTTPServer):
 if __name__ == "__main__":
     init_db()
     with db() as conn:
+        set_tz(get_settings(conn)["timezone"])
         if not conn.execute("SELECT 1 FROM users WHERE is_admin=1 AND disabled=0").fetchone():
             print("FIRST START: open the app in a browser to create the administrator account.", flush=True)
-    print(f"Cubicle Hotel listening on :{PORT}  (db: {DB_PATH})", flush=True)
+    print(f"Cubicle Hotel listening on :{PORT}  (db: {DB_PATH}, time zone: {_tz.key}, now {now_local():%Y-%m-%d %H:%M})", flush=True)
     Server(("0.0.0.0", PORT), Handler).serve_forever()
