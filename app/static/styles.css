@@ -661,3 +661,8 @@ body.modal-open { overflow: hidden; }
 @keyframes seatPulse { 0%, 100% { stroke-width: 2.5; filter: drop-shadow(0 0 0 rgba(231,185,60,0)); } 50% { stroke-width: 5; filter: drop-shadow(0 0 7px rgba(231,185,60,.9)); } }
 .seat.pulse .cell { stroke: #e7b93c !important; animation: seatPulse 1.4s ease-in-out infinite; }
 @media (prefers-reduced-motion: reduce) { .seat.pulse .cell { animation: none; stroke-width: 4.5; } }
+/* assigned / out-of-service cubes are not bookable for the viewer either (their own assigned desk stays bright) */
+.seat.acc-na { opacity: .45; }
+.seat.acc-na.dim { opacity: .22; }
+.seat.acc-yours-desk .acc-mark circle { fill: #fff5db; stroke: #e7b93c; }
+.seat.acc-yours-desk .acc-mark text { fill: #b07800; font-size: 12px; font-weight: 700; }

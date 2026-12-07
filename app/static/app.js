@@ -312,9 +312,13 @@
       if (!s.id) continue;
       const g = svg.querySelector(`.seat[data-id="${s.id}"]`); if (!g) continue;
       const a = access(person, s.id, date, viewer), mk = g.querySelector(".acc-mark");
-      g.classList.remove("acc-yours", "acc-open", "acc-locked");
+      g.classList.remove("acc-yours", "acc-open", "acc-locked", "acc-na", "acc-mine", "acc-yours-desk");
+      // assigned / out-of-service cubes can't be booked either: fade them, except a cube assigned to this person
+      const seat = state.seats[s.id], mine = person && seat?.status === "assigned" && seat.assigned_user_id === person.id;
       if (a) g.classList.add("acc-" + a.k);
-      if (mk) { mk.style.display = a && a.k !== "open" ? "" : "none"; mk.querySelector("text").textContent = a?.k === "yours" ? "★" : a?.k === "locked" ? "🔒" : ""; }
+      else if (person && seat) g.classList.add(mine ? "acc-mine" : "acc-na");
+      if (mk) { mk.style.display = (a && a.k !== "open") || mine ? "" : "none"; mk.querySelector("text").textContent = a?.k === "yours" || mine ? "★" : a?.k === "locked" ? "🔒" : ""; }
+      if (mine) g.classList.add("acc-yours-desk");
       g.dataset.acc = a ? a.why : "";
     }
   }
@@ -1550,7 +1554,9 @@
       const g = e.target.closest(".seat[data-id]");
       if (!g) { tip.hidden = true; return; }
       const id = g.dataset.id, seat = state.seats[id];
-      if (!seat || seat.status === "assigned") tip.innerHTML = `<b>${dn(id)}</b><br>Assigned${seat?.assigned_to ? " to " + esc(seat.assigned_to) : ""} · not bookable`;
+      if (!seat || seat.status === "assigned") tip.innerHTML = seat?.assigned_user_id && seat.assigned_user_id === showAccessFor()?.id
+        ? `<b>${dn(id)}</b><br><span class="tip-acc yours">★ Assigned to ${showAccessFor().id === state.user.id ? "you" : esc(seat.assigned_to)}</span>`
+        : `<b>${dn(id)}</b><br>Assigned${seat?.assigned_to ? " to " + esc(seat.assigned_to) : ""} · not bookable`;
       else if (seat.status === "out_of_service") tip.innerHTML = `<b>${dn(id)}</b><br>Out of service${seat.note ? " · " + esc(seat.note) : ""}`;
       else {
         const list = seatBookings(id);
