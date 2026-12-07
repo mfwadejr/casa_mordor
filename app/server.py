@@ -88,6 +88,7 @@ DEFAULT_SETTINGS = {
     "allow_self_registration": 1,     # 1 = anyone can create an account
     "outsider_days_ahead": 1,         # non-members may book an organization's space this many days ahead
     "roster_days": 5,                 # default range shown in the roster
+    "week_start": 1,                  # roster weeks begin on: 0=Sun..6=Sat, -1 = the selected date
     "allow_past_times": 1,            # 1 = times earlier today can still be booked (e.g. someone forgot)
     "site_name": "West Wing",
     "timezone": DEFAULT_TZ,           # all dates and times (booking hours, "today") use this zone
@@ -96,7 +97,7 @@ SETTING_RULES = {
     "open_hour": (int, 0, 23), "close_hour": (int, 1, 24),
     "slot_minutes": (int, 15, 60), "max_days_ahead": (int, 1, 365),
     "max_hours_per_booking": (int, 0, 24), "max_upcoming_per_person": (int, 0, 100),
-    "weekends_open": (int, 0, 1), "allow_multiple_per_person": (int, 0, 1), "restrict_org_spaces": (int, 0, 1), "allow_self_registration": (int, 0, 1), "outsider_days_ahead": (int, 0, 365), "roster_days": (int, 1, 31), "allow_past_times": (int, 0, 1), "site_name": (str, 1, 60), "timezone": (str, 1, 64),
+    "weekends_open": (int, 0, 1), "allow_multiple_per_person": (int, 0, 1), "restrict_org_spaces": (int, 0, 1), "allow_self_registration": (int, 0, 1), "outsider_days_ahead": (int, 0, 365), "roster_days": (int, 1, 31), "week_start": (int, -1, 6), "allow_past_times": (int, 0, 1), "site_name": (str, 1, 60), "timezone": (str, 1, 64),
 }
 
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")

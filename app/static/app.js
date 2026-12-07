@@ -377,8 +377,16 @@
   // ------------------------------------------------------------------
   // Roster: single-day timeline or multi-day matrix
   // ------------------------------------------------------------------
+  // multi-day roster starts on the configured first day of the week (on or before the selected date)
+  function rosterStart() {
+    const ws = +(S().week_start ?? 1);
+    if (ws < 0) return state.date;
+    let d = state.date, g = 0;
+    while (dow(d) !== ws && g++ < 7) d = addDays(d, -1);
+    return d;
+  }
   function rosterDates() {
-    const out = []; let d = state.date, guard = 0;
+    const out = []; let d = rosterStart(), guard = 0;
     while (out.length < state.rosterDays && guard++ < 62) {
       const wk = dow(d) === 0 || dow(d) === 6;
       if (S().weekends_open || !wk) out.push(d);
@@ -440,7 +448,7 @@
     let html = `<table><thead><tr><th></th>`;
     for (const d of days) {
       const c = closedReason(d);
-      html += `<th class="${d === state.cfg.today ? "today" : ""} ${c ? "closed" : ""}" title="${esc(c || "")}"><button data-goto="${d}">${fmtDate(d, { weekday: "short" })}<br>${fmtDate(d, { month: "numeric", day: "numeric" })}</button></th>`;
+      html += `<th class="${d === state.cfg.today ? "today" : ""} ${d < state.cfg.today ? "past" : ""} ${c ? "closed" : ""}" title="${esc(c || "")}"><button data-goto="${d}">${fmtDate(d, { weekday: "short" })}<br>${fmtDate(d, { month: "numeric", day: "numeric" })}</button></th>`;
     }
     html += `</tr></thead><tbody>`;
     for (const id of rosterIds()) {
@@ -461,7 +469,8 @@
         const list = reservations.filter((r) => r.date === d && r.seat_id === id);
         const st = dayStatus(list);
         const chips = list.slice().sort((a, b) => toMin(a.start) - toMin(b.start)).map((r) => barHtml(r, open, span, st)).join("");
-        html += `<td><div class="mcell ${st} bookable chips" data-seat="${id}" data-day="${d}" title="${list.length ? "" : "Free · click to book"}">${chips}</div></td>`;
+        const past = d < state.cfg.today;   // earlier days of the week: view only
+        html += `<td><div class="mcell ${st} ${past ? "past" : "bookable"} chips" data-seat="${id}" data-day="${d}" title="${past ? "Past day" : list.length ? "" : "Free · click to book"}">${chips}</div></td>`;
       }
       html += `</tr>`;
     }
@@ -1160,7 +1169,7 @@
     const f = $("settingsForm"), s = S();
     const hourOpts = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i).map((h) => `<option value="${h}">${fmt12(toHHMM(h * 60))}</option>`).join("");
     f.open_hour.innerHTML = hourOpts(0, 23); f.close_hour.innerHTML = hourOpts(1, 24);
-    for (const k of ["site_name", "roster_days", "open_hour", "close_hour", "slot_minutes", "max_days_ahead", "max_hours_per_booking", "max_upcoming_per_person"]) f[k].value = s[k];
+    for (const k of ["site_name", "roster_days", "week_start", "open_hour", "close_hour", "slot_minutes", "max_days_ahead", "max_hours_per_booking", "max_upcoming_per_person"]) f[k].value = s[k];
     f.timezone.innerHTML = tzOptions(s.timezone); f.timezone.value = s.timezone; updateTzHint();
     f.weekends_open.checked = !!s.weekends_open;
     f.allow_past_times.checked = !!s.allow_past_times;
@@ -1174,7 +1183,7 @@
   async function saveSettings(e) {
     e.preventDefault();
     const f = e.target, body = {};
-    for (const k of ["site_name", "roster_days", "open_hour", "close_hour", "slot_minutes", "max_days_ahead", "max_hours_per_booking", "max_upcoming_per_person", "timezone"]) body[k] = f[k].value;
+    for (const k of ["site_name", "roster_days", "week_start", "open_hour", "close_hour", "slot_minutes", "max_days_ahead", "max_hours_per_booking", "max_upcoming_per_person", "timezone"]) body[k] = f[k].value;
     body.weekends_open = f.weekends_open.checked ? 1 : 0;
     body.allow_past_times = f.allow_past_times.checked ? 1 : 0;
     body.allow_multiple_per_person = f.allow_multiple_per_person.checked ? 1 : 0;

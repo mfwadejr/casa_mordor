@@ -591,3 +591,4 @@ body.modal-open { overflow: hidden; }
 .avatar.other { background: #f1d58a; color: #6b4600; }
 .for-tag { display: inline-block; margin-left: 6px; font-size: 11px; font-weight: 700; padding: 1px 8px; border-radius: 99px; background: #fff5db; color: #8a5a00; border: 1px solid #f1d58a; vertical-align: 1px; }
 .for-tag.by { background: #eef3fa; color: var(--navy-2); border-color: #cfdcef; }
+.mcell.past { opacity: .55; cursor: default; } #gantt th.past button { opacity: .6; }
