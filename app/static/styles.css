@@ -610,3 +610,38 @@ body.modal-open { overflow: hidden; }
 .shift-row .night { font-size: 11px; font-weight: 700; color: #5b32c2; background: #f3effd; border: 1px solid #c9b8f3; border-radius: 99px; padding: 1px 8px; justify-self: start; }
 .shift-row .night.off { visibility: hidden; }
 #addShift { align-self: flex-start; }
+
+/* ---------- who can book (★ yours, 🔒 can't) ---------- */
+.acc-mark circle { fill: #fff; stroke: #d9dfe8; stroke-width: 1; }
+.acc-mark text { font-size: 10.5px; pointer-events: none; }
+.seat.acc-yours .acc-mark circle { fill: #fff5db; stroke: #e7b93c; }
+.seat.acc-yours .acc-mark text { fill: #b07800; font-size: 12px; font-weight: 700; }
+.seat.acc-locked { opacity: .5; }
+.seat.acc-locked .cell { stroke-dasharray: 5 4; }
+.seat.acc-locked.selected { opacity: .85; }
+.seat.acc-locked.dim, .seat.dim { opacity: .22; }
+.access-legend { border-top: 1px dashed var(--line); padding-top: 6px; margin-top: 2px; }
+.access-legend:empty { display: none; }
+.acc-sw { display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; font-size: 10px; vertical-align: -4px; background: #fff; border: 1px solid #d9dfe8; }
+.acc-sw.yours { background: #fff5db; border-color: #e7b93c; color: #b07800; font-weight: 700; font-size: 11px; }
+.acc-sw.open { background: var(--free); border-color: var(--free-stroke); }
+.acc-sw.locked { opacity: .7; }
+.access-legend .acc-for { margin-left: auto; color: #8a5a00; font-size: 12px; }
+.tip-acc { display: inline-block; margin-top: 3px; font-size: 11.5px; } .tip-acc.yours { color: #ffd76a; } .tip-acc.locked { color: #ffb4a8; } .tip-acc.open { color: #9fe3c8; }
+
+/* ---------- Users > Edit: live "what they can book" preview ---------- */
+#infoModal .modal.wide { width: min(900px, calc(100vw - 32px)); max-width: none; }
+.edit-user.has-preview { display: grid; grid-template-columns: minmax(280px, 1fr) minmax(320px, 1.15fr); gap: 20px; align-items: start; }
+.eu-fields { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.eu-preview { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; background: #fbfcfd; }
+.eu-preview .lbl { font-size: 12px; font-weight: 600; color: var(--ink-2); }
+.eu-preview .opt { font-weight: 400; color: var(--muted); }
+.eu-plan { width: 100%; height: auto; display: block; }
+.eu-plan .seat { cursor: default; }
+.eu-plan .stype { display: none; }
+.seg.sm button { padding: 4px 10px; font-size: 12px; }
+.seg button.on { background: #fff; color: var(--navy); box-shadow: 0 1px 2px rgba(16,24,40,.08); font-weight: 600; }
+.eu-legend { gap: 10px; font-size: 11.5px; }
+.eu-preview .hint { margin: 0; }
+@media (max-width: 760px) { .edit-user.has-preview { grid-template-columns: 1fr; } }
+.eu-preview .lbl, .eu-preview .opt { text-transform: none; letter-spacing: 0; }

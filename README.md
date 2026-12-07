@@ -111,6 +111,10 @@ Swings 3p–11p, Mids 11p–7a). A shift that ends before it starts is overnight
 midnight plus tomorrow from midnight, and cancelling either half cancels both. Overnight shifts need the
 floor open 24 hours (Opens 12:00 AM, Closes Midnight). The morning half isn't blocked by weekends or closures.
 **First day of the week:** Booking rules › General; the multi-day roster starts on it.
+**Who can book what:** the floor plan marks each cube for the person being booked for (follows the
+Book for list): ★ = their organization (priority), plain = can book, faded with 🔒 = can't book right now.
+Hovering explains why. The organization filter has **My spaces** to show only what they can book, and
+Users › Edit shows a live preview (today / tomorrow / in a week) as you change someone's organizations.
 **Time zone:** set in Admin › Booking rules › General. All dates and hours use it, so the app shows the
 right time even when the server or container runs on UTC.
 **Additional organizations:** in Admin > Users > Edit, pick one or many organizations under *Can also book for*.

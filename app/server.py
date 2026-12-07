@@ -280,7 +280,8 @@ def bookable_people(conn, user):
 def person_public(r):
     return {"id": r["id"], "username": r["username"], "name": f"{r['first_name']} {r['last_name']}",
             "first_name": r["first_name"], "last_name": r["last_name"], "org": r["org"] or "",
-            "extra_orgs": extra_org_ids(r), "is_admin": bool(r["is_admin"]), "can_book_any": bool(r["can_book_any"])}
+            "extra_orgs": extra_org_ids(r), "is_admin": bool(r["is_admin"]), "can_book_any": bool(r["can_book_any"]),
+            "books_for_all": books_for_all(r)}
 
 
 def clean_extra_orgs(conn, value):
