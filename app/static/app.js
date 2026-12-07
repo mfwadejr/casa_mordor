@@ -837,6 +837,46 @@
   }
 
   // ----- organizations admin -----
+  const allSpaceIds = () => PLAN_SPACES.filter((s) => s.id).map((s) => s.id).sort();
+  const orgSpaceIds = (oid) => allSpaceIds().filter((id) => state.seats[id]?.org_id === oid);
+  const orgSpaceChips = (oid) => {
+    const ids = orgSpaceIds(oid);
+    return ids.length ? `<span class="sp-chips">${ids.map((id) => `<span class="sp-chip">${dn(id)}</span>`).join("")}</span>` : `<span class="muted-sm">None</span>`;
+  };
+  // pick one or many cubes for an organization
+  async function chooseOrgSpaces(oid) {
+    const o = state.orgById[oid];
+    const chips = allSpaceIds().map((id) => {
+      const cur = state.seats[id]?.org_id, other = cur && cur !== oid ? state.orgById[cur] : null;
+      const on = cur === oid;
+      return `<button type="button" class="opick sp-pick${on ? " on" : ""}" data-sid="${id}" aria-pressed="${on}" style="--c:${o.color}"
+        title="${other ? `Now belongs to ${esc(other.name)}; choosing it moves it to ${esc(o.name)}` : dn(id)}">${dn(id)}${other ? `<i class="org-dot" style="background:${other.color}" aria-label="${esc(other.name)}"></i>` : ""}<span class="tick">✓</span></button>`;
+    }).join("");
+    const html = `<form class="org-sp-form"><p class="hint" style="margin-top:0">Click the spaces that belong to <b>${esc(o.name)}</b>. A coloured dot means the space belongs to another organization now; choosing it moves it here.</p>
+      <div class="org-picker sp-grid" id="ospGrid">${chips}</div>
+      <div class="picker-tools"><button type="button" class="linkish" data-sp="free">Select all unassigned</button><button type="button" class="linkish" data-sp="none">Clear</button><span class="sp-count" id="ospCount"></span></div>
+      <div class="form-msg" id="ospMsg" role="alert"></div><button type="submit" hidden></button></form>`;
+    const picked = () => [...document.querySelectorAll("#ospGrid .sp-pick.on")].map((b) => b.dataset.sid);
+    const done = openDialog({ title: `Spaces for ${o.name}`, html, ok: "Save spaces", cancel: "Cancel", isForm: true, onOk: async () => {
+      const before = new Set(orgSpaceIds(oid)), after = new Set(picked());
+      const add = [...after].filter((id) => !before.has(id)), remove = [...before].filter((id) => !after.has(id));
+      try {
+        if (add.length) await api("/api/admin/seats/bulk", { method: "PUT", body: JSON.stringify({ ids: add, org_id: oid }) });
+        if (remove.length) await api("/api/admin/seats/bulk", { method: "PUT", body: JSON.stringify({ ids: remove, org_id: "" }) });
+      } catch (e) { $("ospMsg").className = "form-msg err"; $("ospMsg").textContent = e.message; throw e; }
+    } });
+    const grid = $("ospGrid"), count = () => ($("ospCount").textContent = `${picked().length} selected`);
+    const set = (b, on) => { b.classList.toggle("on", on); b.setAttribute("aria-pressed", on); };
+    grid.querySelectorAll(".sp-pick").forEach((b) => b.addEventListener("click", () => { set(b, !b.classList.contains("on")); count(); }));
+    document.querySelectorAll("[data-sp]").forEach((a) => a.addEventListener("click", () => {
+      grid.querySelectorAll(".sp-pick").forEach((b) => {
+        if (a.dataset.sp === "none") set(b, false);
+        else if (!state.seats[b.dataset.sid]?.org_id) set(b, true);
+      }); count();
+    }));
+    count();
+    if (await done) { toast(`${o.name} spaces saved`); await reloadConfig(); renderOrgs(); refresh(); }
+  }
   function renderOrgs() {
     if (!$("orgName").value) $("orgColor").value = nextOrgColor();
     const tb = $("orgTbl").querySelector("tbody");
@@ -844,7 +884,7 @@
       <tr data-org="${o.id}">
         <td><input data-of="name" value="${esc(o.name)}" maxlength="40"></td>
         <td><span class="color-field"><input type="color" data-of="color" value="${o.color}"></span></td>
-        <td class="num">${o.spaces}</td>
+        <td><div class="org-spaces">${orgSpaceChips(o.id)}<button class="sm-btn" data-ospaces type="button">${o.spaces ? "Change" : "Choose spaces"}</button></div></td>
         <td><div class="row-actions"><button class="sm-btn" data-oundo hidden title="Put this row back the way it was">Undo</button><button class="sm-btn save" data-osave disabled>Save</button><button class="sm-btn danger" data-odel>Delete</button></div></td>
       </tr>`).join("")
       : `<tr class="empty"><td colspan="4">No organizations yet. Add one above.</td></tr>`;
@@ -864,6 +904,7 @@
           toast("Organization saved"); await reloadConfig(); renderOrgs(); refresh();
         } catch (e) { toast(e.message, false); }
       });
+      tr.querySelector("[data-ospaces]").addEventListener("click", () => chooseOrgSpaces(id));
       tr.querySelector("[data-odel]").addEventListener("click", async () => {
         const o = state.orgById[id];
         if (!(await confirmBox(`Delete ${o.name}?`, o.spaces ? `Its ${o.spaces} space(s) will no longer belong to any organization. Existing reservations are kept.` : "This organization has no spaces.", "Delete organization", "Keep it"))) return;
