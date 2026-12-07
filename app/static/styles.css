@@ -527,6 +527,7 @@ body.locked.setup .gate-foot { display: none; }
 .role-cell .csel { width: 160px; }
 .csel-btn.role-sel.admin { border-color: #c9b8f3; background: #f3effd; color: #5b32c2; }
 .csel-btn.role-sel.any_space { border-color: #b7d3f0; background: #eef5fc; color: #24508f; }
+.csel-btn.role-sel.booking_agent { border-color: #f1d58a; background: #fff8e6; color: #8a5a00; }
 .fs-hint { margin: -6px 0 0; line-height: 1.4; }
 
 /* ---------- additional organizations (per-user) ---------- */

@@ -88,6 +88,7 @@ DEFAULT_SETTINGS = {
     "allow_self_registration": 1,     # 1 = anyone can create an account
     "outsider_days_ahead": 1,         # non-members may book an organization's space this many days ahead
     "roster_days": 5,                 # default range shown in the roster
+    "allow_past_times": 1,            # 1 = times earlier today can still be booked (e.g. someone forgot)
     "site_name": "West Wing",
     "timezone": DEFAULT_TZ,           # all dates and times (booking hours, "today") use this zone
 }
@@ -95,7 +96,7 @@ SETTING_RULES = {
     "open_hour": (int, 0, 23), "close_hour": (int, 1, 24),
     "slot_minutes": (int, 15, 60), "max_days_ahead": (int, 1, 365),
     "max_hours_per_booking": (int, 0, 24), "max_upcoming_per_person": (int, 0, 100),
-    "weekends_open": (int, 0, 1), "allow_multiple_per_person": (int, 0, 1), "restrict_org_spaces": (int, 0, 1), "allow_self_registration": (int, 0, 1), "outsider_days_ahead": (int, 0, 365), "roster_days": (int, 1, 31), "site_name": (str, 1, 60), "timezone": (str, 1, 64),
+    "weekends_open": (int, 0, 1), "allow_multiple_per_person": (int, 0, 1), "restrict_org_spaces": (int, 0, 1), "allow_self_registration": (int, 0, 1), "outsider_days_ahead": (int, 0, 365), "roster_days": (int, 1, 31), "allow_past_times": (int, 0, 1), "site_name": (str, 1, 60), "timezone": (str, 1, 64),
 }
 
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
@@ -164,6 +165,8 @@ def init_db():
             conn.execute("ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0")
         if "can_book_any" not in ucols:
             conn.execute("ALTER TABLE users ADD COLUMN can_book_any INTEGER NOT NULL DEFAULT 0")
+        if "books_for_all" not in ucols:   # "Booking agent" role: books for anyone, no Admin area
+            conn.execute("ALTER TABLE users ADD COLUMN books_for_all INTEGER NOT NULL DEFAULT 0")
         if "manages_orgs" not in ucols:
             # JSON list of organization ids this person is a group admin for (can book on members' behalf)
             conn.execute("ALTER TABLE users ADD COLUMN manages_orgs TEXT NOT NULL DEFAULT '[]'")
@@ -257,7 +260,7 @@ def bookable_people(conn, user):
     (primary or additional organization) of the organizations they manage."""
     rows = conn.execute("SELECT * FROM users WHERE disabled=0 AND id<>? "
                         "ORDER BY first_name COLLATE NOCASE, last_name COLLATE NOCASE", (user["id"],)).fetchall()
-    if user["is_admin"]:
+    if full_booker(user):
         return rows
     mine = set(managed_org_ids(user))
     if not mine:
@@ -292,20 +295,33 @@ def user_public(r):
             "org": r["org"] or "", "must_change": bool(r["must_change"]),
             "is_admin": bool(r["is_admin"]) if "is_admin" in r.keys() else False,
             "can_book_any": bool(r["can_book_any"]) if "can_book_any" in r.keys() else False,
+            "books_for_all": books_for_all(r),
             "extra_orgs": extra_org_ids(r), "manages_orgs": managed_org_ids(r),
             "role": user_role(r)}
+
+
+def books_for_all(r):
+    return "books_for_all" in r.keys() and bool(r["books_for_all"])
+
+
+def full_booker(r):
+    """Admins and booking agents: book anyone into any space, skipping organization rules and limits."""
+    return bool(r["is_admin"]) or books_for_all(r)
 
 
 def user_role(r):
     keys = r.keys()
     if "is_admin" in keys and r["is_admin"]:
         return "admin"
+    if books_for_all(r):
+        return "booking_agent"
     if "can_book_any" in keys and r["can_book_any"]:
         return "any_space"
     return "user"
 
 
-ROLES = {"user": (0, 0), "any_space": (0, 1), "admin": (1, 0)}  # role -> (is_admin, can_book_any)
+# role -> (is_admin, can_book_any, books_for_all)
+ROLES = {"user": (0, 0, 0), "any_space": (0, 1, 0), "booking_agent": (0, 1, 1), "admin": (1, 0, 0)}
 
 
 def clean_name(v, field):
@@ -407,7 +423,7 @@ def validate_booking(conn, p, user, by_admin=False):
     seat = conn.execute("SELECT * FROM seats WHERE id=?", (seat_id,)).fetchone()
     if not seat or seat["status"] != "shared":
         raise ApiError(400, "That space is not available for reservation.")
-    is_admin = bool(user["is_admin"]) or by_admin
+    is_admin = full_booker(user) or by_admin
     elevated = is_admin or bool(user["can_book_any"])          # "Book any space" role or admin
     d = parse_day(p.get("date", ""))
     if seat["org_id"]:
@@ -450,10 +466,11 @@ def validate_booking(conn, p, user, by_admin=False):
         raise ApiError(400, "End time must be after the start time.")
     if cfg["max_hours_per_booking"] and not elevated and (e - s) > cfg["max_hours_per_booking"] * 60:
         raise ApiError(400, f"Reservations are limited to {cfg['max_hours_per_booking']} hours.")
-    if d == today:
+    if d == today and not cfg["allow_past_times"]:
         now = now_local()
         if e <= now.hour * 60 + now.minute:
-            raise ApiError(400, "That time window has already passed.")
+            raise ApiError(400, "That time window has already passed. An administrator can allow booking "
+                                "earlier times today in Booking rules.")
     if cfg["max_upcoming_per_person"] and not elevated:
         n = conn.execute("SELECT COUNT(*) FROM reservations WHERE user_id=? AND day>=?",
                          (user["id"], today.isoformat())).fetchone()[0]
@@ -678,7 +695,7 @@ class Handler(SimpleHTTPRequestHandler):
                     raise ApiError(403, "You can only book for members of the organizations you manage.")
                 target, booker = allowed[fid], user
             # the person it's for: their membership and limits apply, unless an admin is booking
-            b = validate_booking(conn, payload, target, by_admin=bool(user["is_admin"]))
+            b = validate_booking(conn, payload, target, by_admin=full_booker(user))
             clash = conn.execute(
                 "SELECT start_min, end_min FROM reservations "
                 "WHERE seat_id=? AND day=? AND start_min<? AND end_min>?",
@@ -975,10 +992,10 @@ class Handler(SimpleHTTPRequestHandler):
             uid = secrets.token_hex(8)
             extra = clean_extra_orgs(conn, p.get("extra_orgs") or [])
             conn.execute("INSERT INTO users (id, username, first_name, last_name, org, pw_hash, must_change, disabled, "
-                         "created_at, is_admin, can_book_any, extra_orgs) VALUES (?,?,?,?,?,?,1,0,?,?,?,?)",
+                         "created_at, is_admin, can_book_any, books_for_all, extra_orgs) VALUES (?,?,?,?,?,?,1,0,?,?,?,?,?)",
                          (uid, username, first, last, str(p.get("org", "")).strip()[:80], hash_password(pw),
                           now_local().isoformat(timespec="seconds"),
-                          *ROLES.get(p.get("role") or ("admin" if p.get("is_admin") else "user"), (0, 0)), extra))
+                          *ROLES.get(p.get("role") or ("admin" if p.get("is_admin") else "user"), (0, 0, 0)), extra))
         self.send_json(201, {"id": uid, "username": username, "temp_password": pw})
 
     def admin_reset_password(self, uid, p):
@@ -1003,11 +1020,11 @@ class Handler(SimpleHTTPRequestHandler):
             org = str(p.get("org", row["org"] or "")).strip()[:80]
             disabled = int(bool(p.get("disabled", row["disabled"])))
             extra = clean_extra_orgs(conn, p["extra_orgs"]) if "extra_orgs" in p else (row["extra_orgs"] or "[]")
-            is_admin, can_any = int(row["is_admin"]), int(row["can_book_any"])
+            is_admin, can_any, for_all = int(row["is_admin"]), int(row["can_book_any"]), int(books_for_all(row))
             if "role" in p:
                 if p["role"] not in ROLES:
-                    raise ApiError(400, "Role must be user, any_space or admin.")
-                is_admin, can_any = ROLES[p["role"]]
+                    raise ApiError(400, "Role must be user, any_space, booking_agent or admin.")
+                is_admin, can_any, for_all = ROLES[p["role"]]
             elif "is_admin" in p:
                 is_admin = int(bool(p["is_admin"]))
             if uid == self.admin["id"] and (disabled or not is_admin):
@@ -1018,7 +1035,8 @@ class Handler(SimpleHTTPRequestHandler):
                 if not others:
                     raise ApiError(400, "There must always be at least one active administrator.")
             conn.execute("UPDATE users SET first_name=?, last_name=?, org=?, disabled=?, is_admin=?, can_book_any=?, "
-                         "extra_orgs=? WHERE id=?", (first, last, org, disabled, is_admin, can_any, extra, uid))
+                         "books_for_all=?, extra_orgs=? WHERE id=?",
+                         (first, last, org, disabled, is_admin, can_any, for_all, extra, uid))
             # cubes assigned to this person show their current name
             conn.execute("UPDATE seats SET assigned_to=? WHERE assigned_user_id=?", (f"{first} {last}", uid))
             if disabled:

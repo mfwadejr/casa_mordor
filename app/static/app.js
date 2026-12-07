@@ -558,7 +558,7 @@
   async function loadBookFor() {
     const u = state.user;
     state.people = [];
-    if (u && (u.is_admin || (u.manages_orgs || []).length)) {
+    if (u && (u.is_admin || u.books_for_all || (u.manages_orgs || []).length)) {
       try { ({ people: state.people } = await api("/api/book-for")); } catch { state.people = []; }
     }
     const keep = $("fFor").value;
@@ -980,7 +980,7 @@
   const nextOrgColor = () => ORG_PALETTE.find((c) => !state.orgs.some((o) => o.color.toLowerCase() === c)) || ORG_PALETTE[state.orgs.length % ORG_PALETTE.length];
 
   // ----- users admin -----
-  const ROLE_LABELS = { user: "User", any_space: "Book any space", admin: "Admin" };
+  const ROLE_LABELS = { user: "User", any_space: "Book any space", booking_agent: "Booking agent", admin: "Admin" };
   const roleOptions = (cur) => Object.entries(ROLE_LABELS).map(([v, l]) => `<option value="${v}" ${v === cur ? "selected" : ""}>${l}</option>`).join("");
 
   // additional organizations: a person books these as if they were a member
@@ -1067,6 +1067,7 @@
         const role = act.slice(5);
         const msg = { admin: "Admins can manage spaces, users, organizations, booking rules and all reservations, and book any space at any time.",
           any_space: "They can book any shared space, including other organizations' spaces (within the priority window), and aren't held to the per-person limits.",
+          booking_agent: "They can book any space for anyone (a Book for list with everyone), skipping organization rules, the priority window and per-person limits, and cancel those bookings. They don't get the Admin area.",
           user: "Normal booking rules apply: their own organization's spaces and unassigned ones." }[role];
         if (!(await confirmBox(`Change ${u.username} to ${ROLE_LABELS[role]}?`, msg, "Change role", "Cancel"))) { renderUsers(); return; }
         await api(`/api/admin/users/${uid}`, { method: "PUT", body: JSON.stringify({ role }) });
@@ -1162,6 +1163,7 @@
     for (const k of ["site_name", "roster_days", "open_hour", "close_hour", "slot_minutes", "max_days_ahead", "max_hours_per_booking", "max_upcoming_per_person"]) f[k].value = s[k];
     f.timezone.innerHTML = tzOptions(s.timezone); f.timezone.value = s.timezone; updateTzHint();
     f.weekends_open.checked = !!s.weekends_open;
+    f.allow_past_times.checked = !!s.allow_past_times;
     f.allow_multiple_per_person.checked = !!s.allow_multiple_per_person;
     f.anyone_any_space.checked = !s.restrict_org_spaces;   // shown as "Anyone can book any space"
     f.outsider_days_ahead.value = s.outsider_days_ahead;
@@ -1174,6 +1176,7 @@
     const f = e.target, body = {};
     for (const k of ["site_name", "roster_days", "open_hour", "close_hour", "slot_minutes", "max_days_ahead", "max_hours_per_booking", "max_upcoming_per_person", "timezone"]) body[k] = f[k].value;
     body.weekends_open = f.weekends_open.checked ? 1 : 0;
+    body.allow_past_times = f.allow_past_times.checked ? 1 : 0;
     body.allow_multiple_per_person = f.allow_multiple_per_person.checked ? 1 : 0;
     body.restrict_org_spaces = f.anyone_any_space.checked ? 0 : 1;
     body.outsider_days_ahead = f.outsider_days_ahead.value;
@@ -1302,7 +1305,8 @@
     const u = bookingFor() || {}, primary = org && (u.org || "").toLowerCase() === org.name.toLowerCase();
     const you = u.id === state.user?.id, their = you ? "Your" : `${esc(u.first_name)}'s`;
     const member = org && (primary || (u.extra_orgs || []).includes(org.id));
-    const elevated = u.is_admin || u.can_book_any || state.user?.is_admin, days = +S().outsider_days_ahead;
+    const fullBooker = state.user?.is_admin || state.user?.books_for_all;
+    const elevated = u.is_admin || u.can_book_any || fullBooker, days = +S().outsider_days_ahead;
     const win = days === 0 ? "on the day" : days === 1 ? "the day before or on the day" : `up to ${days} days ahead`;
     if (u.org && state.orgs.some((o) => o.name === u.org)) $("fDept").value = u.org;
     else if (!you) $("fDept").value = "";
@@ -1312,7 +1316,7 @@
     const dot = `<i class="org-dot" style="background:${org.color}"></i>`;
     if (primary) note.innerHTML = `${dot}${their} organization's space (<b>${esc(org.name)}</b>). Members get priority.`;
     else if (member) note.innerHTML = `${dot}Belongs to <b>${esc(org.name)}</b>. An administrator has given ${you ? "you" : esc(u.first_name)} member access, so ${you ? "you get" : "they get"} priority too.`;
-    else if (u.is_admin || state.user?.is_admin) note.innerHTML = `${dot}Belongs to <b>${esc(org.name)}</b>. As an admin you can book it${you ? "" : ` for ${esc(u.first_name)}`} any time.`;
+    else if (u.is_admin || fullBooker) note.innerHTML = `${dot}Belongs to <b>${esc(org.name)}</b>. As ${state.user?.is_admin ? "an admin" : "a booking agent"} you can book it${you ? "" : ` for ${esc(u.first_name)}`} any time.`;
     else if (restrict && !elevated) note.innerHTML = `${dot}Reserved for <b>${esc(org.name)}</b>. Only its members can book this space${you ? "" : `, and ${esc(u.first_name)} isn't one`}.`;
     else note.innerHTML = `${dot}Belongs to <b>${esc(org.name)}</b>, whose members get priority. ${you ? "You" : esc(u.first_name)} can book it ${win}.`;
   }

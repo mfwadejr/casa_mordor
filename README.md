@@ -102,6 +102,10 @@ Nobody is emailed (no mail server is configured).
 **Group admins:** on the same row, **Group admins › Choose** nominates people who can book and cancel on
 behalf of that organization's members. When booking they get a **Book for** list of those members; the
 booking is in the member's name, follows the member's rules, and records who made it.
+**Booking agent role:** in Users › Role. Books any space for anyone (a Book for list with everyone),
+skipping organization rules, the priority window and per-person limits, but has no Admin area.
+**Earlier times today:** Booking rules › "Allow booking earlier times today" (on by default) lets someone
+book a window that has already started or passed today, e.g. if they arrived and forgot to book.
 **Time zone:** set in Admin › Booking rules › General. All dates and hours use it, so the app shows the
 right time even when the server or container runs on UTC.
 **Additional organizations:** in Admin > Users > Edit, pick one or many organizations under *Can also book for*.

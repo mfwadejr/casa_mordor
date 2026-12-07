@@ -174,14 +174,14 @@
 
         <!-- Users -->
         <div class="admin-sec" id="sec-users" hidden>
-          <p class="sec-intro">People sign in with their username to book. Usernames are the first name plus last initial, for example <b>MarvinW</b>. No emails are sent, so if someone forgets their password, <b>reset</b> it here: they sign in with the temporary password and must choose a new one. Use <b>Role</b> to fit each person: <b>User</b> follows the normal rules, <b>Book any space</b> can book any shared space (including other organizations', within the priority window) without the per-person limits, and <b>Admin</b> also gets this Admin area. Use <b>Edit</b> to change someone's name or organization, or let them book for other organizations too.</p>
+          <p class="sec-intro">People sign in with their username to book. Usernames are the first name plus last initial, for example <b>MarvinW</b>. No emails are sent, so if someone forgets their password, <b>reset</b> it here: they sign in with the temporary password and must choose a new one. Use <b>Role</b> to fit each person: <b>User</b> follows the normal rules, <b>Book any space</b> can book any shared space (including other organizations', within the priority window) without the per-person limits, <b>Booking agent</b> can book any space <i>for anyone</i> without those rules but doesn't see this Admin area, and <b>Admin</b> can do all of that and manage everything here. Use <b>Edit</b> to change someone's name or organization, or let them book for other organizations too.</p>
           <form class="filters" id="userForm" autocomplete="off">
             <label>First name<input id="nuFirst" maxlength="40" required></label>
             <label>Last name<input id="nuLast" maxlength="40" required></label>
             <label>Username<input id="nuUser" maxlength="30" required placeholder="From their name"></label>
             <label>Organization<select id="nuOrg"></select></label>
             <label><span>Temporary password <span class="opt">(blank = generate)</span></span><input id="nuPw" maxlength="128" placeholder="Welcome-1234"></label>
-            <label>Role<select id="nuRole"><option value="user">User</option><option value="any_space">Book any space</option><option value="admin">Admin</option></select></label>
+            <label>Role<select id="nuRole"><option value="user">User</option><option value="any_space">Book any space</option><option value="booking_agent">Booking agent</option><option value="admin">Admin</option></select></label>
             <button class="primary-btn" type="submit">Create account</button>
           </form>
           <div class="filters"><label class="grow">Search<input id="userQ" placeholder="Username, name or organization"></label></div>
@@ -225,6 +225,7 @@
               <label>Closes at<select name="close_hour"></select></label>
               <label>Time increment<select name="slot_minutes"><option value="15">15 minutes</option><option value="30">30 minutes</option><option value="60">60 minutes</option></select></label>
               <label class="check"><input type="checkbox" name="weekends_open"> Allow weekend bookings</label>
+              <label class="check"><input type="checkbox" name="allow_past_times"> Allow booking earlier times today <span class="opt">(e.g. someone arrived and forgot to book)</span></label>
             </fieldset>
             <fieldset>
               <legend>Limits</legend>
