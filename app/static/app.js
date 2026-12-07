@@ -341,7 +341,7 @@
       g.querySelector(".cell").style.fill = "";
       const st = closed ? "na" : seatStatus(s.id);
       if (st === "free") free++; else if (st === "partial") partial++; else if (st === "booked") booked++;
-      g.setAttribute("class", `seat ${st}${state.selected === s.id ? " selected" : ""}`);
+      g.setAttribute("class", `seat ${st}${state.selected === s.id ? " selected" : ""}${state.pulse?.has(s.id) ? " pulse" : ""}`);
       g.setAttribute("tabindex", "0"); g.setAttribute("role", "button");
       g.setAttribute("aria-label", `${dn(s.id)}, ${st}`);
       g.querySelector(".stype").textContent = closed ? "Closed" : "Workstation";
@@ -398,8 +398,37 @@
   }
 
   // Proposed booking (form From/To) drawn on the side-panel timeline, coloured by status
+  // ----- own organization first: free cubes in their PRIMARY organization for the chosen window -----
+  function ownOrgFree() {
+    const p = showAccessFor(), id = state.selected, mode = +(S().own_org_first ?? 1);
+    if (!p || !id || !mode || p.is_admin || p.books_for_all || closedReason(state.date)) return null;
+    const own = state.orgs.find((o) => o.name.toLowerCase() === (p.org || "").trim().toLowerCase());
+    if (!own || state.seats[id]?.org_id === own.id) return null;
+    const s = toMin($("fStart").value), e = Math.min(endMin($("fEnd").value), toMin(state.cfg.close));
+    if (!(e > s)) return null;
+    const free = [...state.bookable].filter((x) => state.seats[x].org_id === own.id && rangeStatus(x, s, e) === "free").sort();
+    if (!free.length) return null;
+    const booker = state.user, overridable = mode === 1 || (booker.id !== p.id && (booker.is_admin || booker.books_for_all));
+    return { own, free, overridable, you: p.id === booker.id, p };
+  }
+  function updateOwnNote() {
+    const box = $("ownNote"), o = ownOrgFree();
+    state.pulse = new Set(o ? o.free : []);
+    $("plan").querySelectorAll(".seat[data-id]").forEach((g) => g.classList.toggle("pulse", state.pulse.has(g.dataset.id)));
+    const btn = $("submitBtn");
+    if (!o) { box.hidden = true; btn.disabled = false; btn.textContent = "Reserve space"; return; }
+    const when = `${fmt12($("fStart").value)}–${fmtEnd($("fEnd").value)}`, n = o.free.length;
+    const whose = o.you ? "Your" : `${esc(o.p.first_name)}'s`;
+    box.hidden = false;
+    box.className = "own-note" + (o.overridable ? "" : " hard");
+    box.innerHTML = `<div><b>${whose} organization (${esc(o.own.name)}) has ${n} cube${n === 1 ? "" : "s"} free</b> for ${when}: ${o.free.map(dn).join(", ")}.
+      ${o.overridable ? `${o.you ? "Please" : "Ideally"} book one of those first.` : "Book one of those first; other cubes open up when they're full."}</div>
+      <div class="own-actions">${o.free.slice(0, 4).map((x) => `<button type="button" class="sm-btn" data-own="${x}">Switch to ${dn(x)}</button>`).join("")}</div>`;
+    btn.disabled = !o.overridable; btn.textContent = o.overridable ? "Reserve space" : `Book ${esc(o.own.name)} first`;
+  }
   function renderProposal() {
     const id = state.selected, prop = $("sdProp");
+    queueMicrotask(updateOwnNote);
     if (!id || !prop) return;
     const closed = closedReason(state.date);
     const s = toMin($("fStart").value), e = Math.min(endMin($("fEnd").value), toMin(state.cfg.close));   // overnight: tonight's part
@@ -1294,6 +1323,7 @@
     f.allow_multiple_per_person.checked = !!s.allow_multiple_per_person;
     f.anyone_any_space.checked = !s.restrict_org_spaces;   // shown as "Anyone can book any space"
     f.outsider_days_ahead.value = s.outsider_days_ahead;
+    f.own_org_first.value = String(s.own_org_first ?? 1);
     f.allow_self_registration.checked = !!s.allow_self_registration;
     $("settingsMsg").textContent = ""; $("settingsMsg").className = "form-msg";
     f.classList.remove("dirty"); $("settingsReset").hidden = true;
@@ -1309,6 +1339,7 @@
     body.allow_multiple_per_person = f.allow_multiple_per_person.checked ? 1 : 0;
     body.restrict_org_spaces = f.anyone_any_space.checked ? 0 : 1;
     body.outsider_days_ahead = f.outsider_days_ahead.value;
+    body.own_org_first = f.own_org_first.value;
     body.allow_self_registration = f.allow_self_registration.checked ? 1 : 0;
     const msg = $("settingsMsg");
     try {
@@ -1590,15 +1621,25 @@
       const msg = $("formMsg"); msg.className = "form-msg"; msg.textContent = "";
       const body = Object.fromEntries(new FormData(e.target).entries());
       const btn = $("submitBtn"); btn.disabled = true; btn.textContent = "Reserving…";
+      const post = () => api("/api/reservations", { method: "POST", body: JSON.stringify(body) });
       try {
-        const { reservation: r } = await api("/api/reservations", { method: "POST", body: JSON.stringify(body) });
+        let r;
+        try { ({ reservation: r } = await post()); }
+        catch (err) {
+          if (!err.data?.own_org_free || !err.data.can_override) throw err;
+          // primary organization has free cubes: confirm before taking this one
+          if (!(await confirmBox(`Book ${dn(body.seat_id)} anyway?`, err.message, "Book it anyway", `Pick a ${err.data.own_org} cube`))) {
+            msg.className = "form-msg err"; msg.textContent = err.message; return;
+          }
+          body.confirm_outside = 1; ({ reservation: r } = await post());
+        }
         const forOther = !!body.for_user_id;
         if (!forOther) { store.set("ch_dept", body.department || ""); if (state.user) state.user.org = body.department || state.user.org; }
         toast(`${dn(r.seat_id)} reserved${forOther ? ` for ${r.name}` : ""} · ${fmtDate(r.date, { weekday: "short", month: "short", day: "numeric" })}, ${fmt12(r.start)}–${fmt12(r.end)}${r.overnight ? " (next day)" : ""}`);
         $("fNotes").value = "";
         if (r.date !== state.date) setDate(r.date); else await refresh();
       } catch (err) { msg.className = "form-msg err"; msg.textContent = err.message; }
-      finally { btn.disabled = false; btn.textContent = "Reserve space"; renderSide(); }
+      finally { btn.disabled = false; btn.textContent = "Reserve space"; renderSide(); renderProposal(); }
     });
 
     // admin
@@ -1728,7 +1769,12 @@
     });
     $("shiftList").addEventListener("change", syncShiftRows);
     $("settingsForm").timezone.addEventListener("change", updateTzHint);
-    $("fFor").addEventListener("change", () => { renderBookingAs(); if (state.selected) applySeatOrg(state.selected); $("formMsg").textContent = ""; renderPlan(); });
+    $("fFor").addEventListener("change", () => { renderBookingAs(); if (state.selected) applySeatOrg(state.selected); $("formMsg").textContent = ""; renderPlan(); renderProposal(); });
+    $("ownNote").addEventListener("click", (e) => {
+      const b = e.target.closest("[data-own]"); if (!b) return;
+      const s = $("fStart").value, en = $("fEnd").value;   // keep the chosen time, change only the cube
+      selectSeat(b.dataset.own); $("fStart").value = s; $("fEnd").value = en; renderProposal();
+    });
     window.addEventListener("beforeunload", (e) => { if (unsavedAdmin()) { e.preventDefault(); e.returnValue = ""; } });
     $("sdClose").addEventListener("click", closeSeat);
     $("resFilter").addEventListener("submit", (e) => { e.preventDefault(); loadAdminRes(); });

@@ -115,6 +115,11 @@ floor open 24 hours (Opens 12:00 AM, Closes Midnight). The morning half isn't bl
 Book for list): ★ = their organization (priority), plain = can book, faded with 🔒 = can't book right now.
 Hovering explains why. The organization filter has **My spaces** to show only what they can book, and
 Users › Edit shows a live preview (today / tomorrow / in a week) as you change someone's organizations.
+**Own organization first:** Booking rules › Organization spaces. When someone picks another organization's
+cube or an unassigned one while a cube in their primary organization is free for the whole window, the
+booking panel says so, their free cubes pulse on the plan, and "Switch to …" moves the booking there.
+Suggest (default) asks them to confirm before booking elsewhere; Require refuses until their organization
+is full. Admins and booking agents are exempt, and can always go ahead when booking for someone.
 **Time zone:** set in Admin › Booking rules › General. All dates and hours use it, so the app shows the
 right time even when the server or container runs on UTC.
 **Additional organizations:** in Admin > Users > Edit, pick one or many organizations under *Can also book for*.

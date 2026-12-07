@@ -251,6 +251,8 @@
               <p class="hint fs-hint">Off: only an organization's members (and people with the <b>Book any space</b> role) can book its spaces. To let one person book for other organizations, use <b>Users › Edit › Can also book for</b>.</p>
               <label><span>Non-members can book up to <span class="opt">(days ahead)</span></span><input name="outsider_days_ahead" type="number" min="0" max="365"></label>
               <p class="hint fs-hint">Members get priority: everyone else can book an organization's space only this close to the date. 1 = the day before or the day itself; 0 = same day only. Admins are exempt.</p>
+              <label>Own organization first<select name="own_org_first"><option value="0">Off</option><option value="1">Suggest: point out free cubes, allow booking elsewhere</option><option value="2">Require: book their own organization's cubes first</option></select></label>
+              <p class="hint fs-hint">When someone picks another organization's cube or an unassigned one while a cube in their <b>primary</b> organization is free for the whole time they chose. Admins and booking agents are exempt, and can always go ahead when booking for someone.</p>
             </fieldset>
             <div class="settings-foot"><span class="form-msg" id="settingsMsg"></span><button class="ghost-btn" type="button" id="settingsReset" hidden>Discard changes</button><button class="primary-btn" type="submit">Save booking rules</button></div>
           </form>
@@ -324,6 +326,7 @@
           <div class="row">
             <label><span>Organization <span class="opt" id="orgOpt">(optional)</span></span><select name="department" id="fDept"></select></label>
             <div class="org-note" id="orgNote" hidden></div>
+            <div class="own-note" id="ownNote" hidden></div>
           </div>
           <div class="row two">
             <label>Date<input name="date" id="fDate" type="date" required></label>

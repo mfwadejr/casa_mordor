@@ -94,7 +94,8 @@ DEFAULT_SETTINGS = {
         {"name": "Mids", "start": "23:00", "end": "07:00"},
     ],
     "week_start": 1,                  # roster weeks begin on: 0=Sun..6=Sat, -1 = the selected date
-    "allow_past_times": 1,            # 1 = times earlier today can still be booked (e.g. someone forgot)
+    "allow_past_times": 1,
+    "own_org_first": 1,               # primary-organization cubes first: 0 off, 1 suggest, 2 require            # 1 = times earlier today can still be booked (e.g. someone forgot)
     "site_name": "West Wing",
     "timezone": DEFAULT_TZ,           # all dates and times (booking hours, "today") use this zone
 }
@@ -102,7 +103,7 @@ SETTING_RULES = {
     "open_hour": (int, 0, 23), "close_hour": (int, 1, 24),
     "slot_minutes": (int, 15, 60), "max_days_ahead": (int, 1, 365),
     "max_hours_per_booking": (int, 0, 24), "max_upcoming_per_person": (int, 0, 100),
-    "weekends_open": (int, 0, 1), "allow_multiple_per_person": (int, 0, 1), "restrict_org_spaces": (int, 0, 1), "allow_self_registration": (int, 0, 1), "outsider_days_ahead": (int, 0, 365), "roster_days": (int, 1, 31), "week_start": (int, -1, 6), "allow_past_times": (int, 0, 1), "site_name": (str, 1, 60), "timezone": (str, 1, 64),
+    "weekends_open": (int, 0, 1), "allow_multiple_per_person": (int, 0, 1), "restrict_org_spaces": (int, 0, 1), "allow_self_registration": (int, 0, 1), "outsider_days_ahead": (int, 0, 365), "roster_days": (int, 1, 31), "week_start": (int, -1, 6), "allow_past_times": (int, 0, 1), "own_org_first": (int, 0, 2), "site_name": (str, 1, 60), "timezone": (str, 1, 64),
 }
 
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
@@ -745,6 +746,7 @@ class Handler(SimpleHTTPRequestHandler):
                 parts = [validate_booking(conn, payload, target, by_admin=full_booker(user))]
             for b in parts:
                 self._check_free(conn, b, target, booker)
+            self._own_org_first(conn, parts, target, booker, payload)
             link = str(uuid.uuid4()) if len(parts) > 1 else None
             ids = []
             for b in parts:
@@ -755,6 +757,39 @@ class Handler(SimpleHTTPRequestHandler):
                 last = conn.execute("SELECT * FROM reservations WHERE id=?", (ids[-1],)).fetchone()
                 out["end"] = to_hhmm(last["end_min"]); out["overnight"] = True; out["end_date"] = last["day"]
         self.send_json(201, {"reservation": out})
+
+    def _own_org_first(self, conn, parts, target, booker, payload):
+        """Primary organization first: if the person's own organization has a cube free for the whole
+        window, say so before they take another organization's cube or an unassigned one.
+        Suggest = they can confirm and go ahead; Require = refused (an admin/booking agent booking
+        for them can still go ahead)."""
+        mode = get_settings(conn)["own_org_first"]
+        if not mode or full_booker(target) or not (target["org"] or "").strip():
+            return
+        own = conn.execute("SELECT id, name FROM organizations WHERE name=? COLLATE NOCASE", (target["org"].strip(),)).fetchone()
+        seat = conn.execute("SELECT org_id FROM seats WHERE id=?", (parts[0]["seat_id"],)).fetchone()
+        if not own or (seat and seat["org_id"] == own["id"]):
+            return
+        free = []
+        for r in conn.execute("SELECT id FROM seats WHERE status='shared' AND org_id=? ORDER BY id", (own["id"],)):
+            if all(not conn.execute("SELECT 1 FROM reservations WHERE seat_id=? AND day=? AND start_min<? AND end_min>?",
+                                    (r["id"], b["day"], b["end_min"], b["start_min"])).fetchone() for b in parts):
+                free.append(r["id"])
+        if not free:
+            return
+        overridable = mode == 1 or (booker is not None and full_booker(booker))
+        if overridable and payload.get("confirm_outside"):
+            return
+        b0, bl = parts[0], parts[-1]
+        t12 = lambda m: "midnight" if m in (0, 1440) else f"{(m // 60) % 12 or 12}:{m % 60:02d} {'AM' if m < 720 else 'PM'}"
+        when = f"{t12(b0['start_min'])}–{t12(bl['end_min'])}" + (" (next day)" if len(parts) > 1 else "")
+        who = "Your" if booker is None else f"{target['first_name']}'s"
+        n = len(free)
+        msg = (f"{who} organization ({own['name']}) has {n} cube{'s' if n != 1 else ''} free for {when}: "
+               f"{', '.join(dn(x) for x in free)}. ")
+        msg += ("Please book one of those first." if not overridable else "Book one of those, or confirm to book this one anyway.")
+        raise ApiError(409, msg, own_org_free=[dn(x) for x in free], own_org_ids=free, own_org=own["name"],
+                       can_override=overridable)
 
     def _check_free(self, conn, b, target, booker):
         clash = conn.execute(
