@@ -319,6 +319,9 @@
     }
   }
   const showAccessFor = () => (state.user ? bookingFor() : null);
+  const accessLegendHtml = (who) => `<li class="acc-k"><span class="acc-sw yours">★</span>${who.id === state.user.id ? "Your" : "Their"} organization (priority)</li><li class="acc-k"><span class="acc-sw open"></span>Can book</li><li class="acc-k"><span class="acc-sw locked">🔒</span>Can't book</li>${who.id !== state.user.id ? `<li class="acc-for">Showing for <b>${esc(who.name)}</b></li>` : ""}`;
+  // ★ beside the cube number in the roster when it's their organization's space (doesn't depend on the date)
+  const rosterStar = (id) => access(showAccessFor(), id)?.k === "yours" ? `<span class="rstar" title="${showAccessFor()?.id === state.user?.id ? "Your" : "Their"} organization's space (priority)">★</span>` : "";
 
   function renderPlan() {
     const open = toMin(state.cfg.open), close = toMin(state.cfg.close), span = close - open;
@@ -351,7 +354,7 @@
          <div class="stat"><b>${state.reservations.length}</b><span>Reservations</span></div>`;
     const who = showAccessFor();
     queueMicrotask(() => paintAccess($("plan"), who, state.date));
-    if (who) $("accessLegend").innerHTML = `<li class="acc-k"><span class="acc-sw yours">★</span>${who.id === state.user.id ? "Your" : "Their"} organization (priority)</li><li class="acc-k"><span class="acc-sw open"></span>Can book</li><li class="acc-k"><span class="acc-sw locked">🔒</span>Can't book${who.id === state.user.id ? "" : ""}</li>${who.id !== state.user.id ? `<li class="acc-for">Showing for <b>${esc(who.name)}</b></li>` : ""}`;
+    if (who) $("accessLegend").innerHTML = accessLegendHtml(who);
     $("planSubtitle").textContent = `${fmtDate(state.date)} · showing ${fmt12(state.winStart)}–${fmt12(state.winEnd)} · ${state.bookable.size} reservable spaces`;
   }
 
@@ -454,7 +457,7 @@
   function rowHead(id, cls = "rowh") {
     const seat = state.seats[id] || {}, org = state.orgById[seat.org_id];
     const sub = seat.status === "assigned" ? "Assigned" : seat.status === "out_of_service" ? "Out of service" : org ? esc(org.name) : "Workstation";
-    return `<td class="${cls} st-${seat.status}">${org ? `<i class="org-dot" style="background:${org.color}"></i>` : ""}${dn(id)}<small>${sub}</small></td>`;
+    return `<td class="${cls} st-${seat.status}">${org ? `<i class="org-dot" style="background:${org.color}"></i>` : ""}${dn(id)}${rosterStar(id)}<small>${sub}</small></td>`;
   }
   // a booking bar: full name, shortened to username / initials after layout if it doesn't fit
   function barHtml(r, open, span, st) {
@@ -479,6 +482,7 @@
   }
 
   async function renderRoster() {
+    const who = showAccessFor(); $("rosterAccessLegend").innerHTML = who ? accessLegendHtml(who) : "";
     document.querySelectorAll("#rosterRange button").forEach((b) => b.classList.toggle("on", +b.dataset.days === state.rosterDays));
     if (state.rosterDays === 1) return renderDayRoster();
     const days = rosterDates();
@@ -511,7 +515,9 @@
         const st = dayStatus(list);
         const chips = list.slice().sort((a, b) => toMin(a.start) - toMin(b.start)).map((r) => barHtml(r, open, span, st)).join("");
         const past = d < state.cfg.today;   // earlier days of the week: view only
-        html += `<td><div class="mcell ${st} ${past ? "past" : "bookable"} chips" data-seat="${id}" data-day="${d}" title="${past ? "Past day" : list.length ? "" : "Free · click to book"}">${chips}</div></td>`;
+        const acc = past ? null : access(showAccessFor(), id, d), locked = acc?.k === "locked";
+        const tip = past ? "Past day" : locked ? `🔒 ${acc.why.replace(" · ", ". ")}` : list.length ? "" : "Free · click to book";
+        html += `<td><div class="mcell ${st} ${past ? "past" : locked ? "locked" : "bookable"} chips" data-seat="${id}" data-day="${d}" title="${esc(tip)}">${chips}${locked && !list.length ? `<span class="lock-ic" aria-hidden="true">🔒</span>` : ""}</div></td>`;
       }
       html += `</tr>`;
     }
@@ -537,10 +543,10 @@
       else if (seat.status === "assigned") track = `<div class="g-track assigned"><span class="mlabel">${esc(seat.assigned_to || "Assigned")}</span></div>`;
       else if (seat.status === "out_of_service") track = `<div class="g-track oos"><span class="mlabel">${esc(seat.note || "Out of service")}</span></div>`;
       else {
-        const list = seatBookings(id), st = dayStatus(list);
-        track = `<div class="g-track ${st}" style="--hours:${hours}">${list.map((r) => barHtml(r, open, span, st)).join("")}</div>`;
+        const list = seatBookings(id), st = dayStatus(list), acc = access(showAccessFor(), id), locked = acc?.k === "locked";
+        track = `<div class="g-track ${st}${locked ? " locked" : ""}" style="--hours:${hours}" ${locked ? `title="${esc("🔒 " + acc.why.replace(" · ", ". "))}"` : ""}>${list.map((r) => barHtml(r, open, span, st)).join("")}${locked && !list.length ? `<span class="mlabel lock-lbl">🔒 ${esc(acc.why.split(" · ")[0])}</span>` : ""}</div>`;
       }
-      html += `<div class="g-row ${orgDim(id) ? "dim" : ""}"><div class="g-name">${org ? `<i class="org-dot" style="background:${org.color}"></i>` : ""}${dn(id)}<small>${sub}</small></div>${track}</div>`;
+      html += `<div class="g-row ${orgDim(id) ? "dim" : ""}"><div class="g-name">${org ? `<i class="org-dot" style="background:${org.color}"></i>` : ""}${dn(id)}${rosterStar(id)}<small>${sub}</small></div>${track}</div>`;
     }
     box.innerHTML = html;
     fitBarLabels(box);
