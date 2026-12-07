@@ -228,6 +228,12 @@
               <label class="check"><input type="checkbox" name="weekends_open"> Allow weekend bookings</label>
               <label class="check"><input type="checkbox" name="allow_past_times"> Allow booking earlier times today <span class="opt">(e.g. someone arrived and forgot to book)</span></label>
             </fieldset>
+            <fieldset class="span-all">
+              <legend>Shifts</legend>
+              <p class="hint fs-hint" style="margin-top:0">Quick-pick buttons on the booking form. A shift that ends before it starts runs overnight (for example 11 PM–7 AM); it's booked as tonight until midnight plus tomorrow from midnight, and cancelling one cancels both. Overnight shifts need <b>Opens at 12:00 AM</b> and <b>Closes at midnight</b>.</p>
+              <div class="shift-list" id="shiftList"></div>
+              <button type="button" class="sm-btn" id="addShift">+ Add shift</button>
+            </fieldset>
             <fieldset>
               <legend>Limits</legend>
               <label>Booking window (days ahead)<input name="max_days_ahead" type="number" min="1" max="365"></label>
@@ -325,11 +331,7 @@
             <label>From<select name="start" id="fStart"></select></label>
             <label>To<select name="end" id="fEnd"></select></label>
           </div>
-          <div class="quick">
-            <button type="button" data-q="morning">Morning</button>
-            <button type="button" data-q="afternoon">Afternoon</button>
-            <button type="button" data-q="full">Full day</button>
-          </div>
+          <div class="quick" id="quickShifts"></div>
           <div class="row">
             <label><span>Notes <span class="opt">(optional)</span></span><textarea name="notes" id="fNotes" rows="2" placeholder="e.g. need a docking station"></textarea></label>
           </div>

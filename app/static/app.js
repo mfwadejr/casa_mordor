@@ -43,7 +43,7 @@
   // ------------------------------------------------------------------
   const toMin = (t) => { const [h, m] = t.split(":").map(Number); return h * 60 + m; };
   const toHHMM = (m) => `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
-  const fmt12 = (t) => { let [h, m] = t.split(":").map(Number); if (h === 24) return "12:00 AM"; const ap = h >= 12 ? "PM" : "AM"; h = h % 12 || 12; return `${h}:${String(m).padStart(2, "0")} ${ap}`; };
+  const fmt12 = (t) => { let [h, m] = t.split(":").map(Number); if (h === 24) return "Midnight"; const ap = h >= 12 ? "PM" : "AM"; h = h % 12 || 12; return `${h}:${String(m).padStart(2, "0")} ${ap}`; };
   const fmtHour = (t) => fmt12(t).replace(":00", "");
   const fmtDate = (iso, opts = { weekday: "long", month: "long", day: "numeric" }) =>
     new Date(iso + "T12:00:00").toLocaleDateString(undefined, opts);
@@ -359,19 +359,19 @@
     const id = state.selected, prop = $("sdProp");
     if (!id || !prop) return;
     const closed = closedReason(state.date);
-    const s = toMin($("fStart").value), e = toMin($("fEnd").value);
+    const s = toMin($("fStart").value), e = Math.min(endMin($("fEnd").value), toMin(state.cfg.close));   // overnight: tonight's part
     const open = toMin(state.cfg.open), span = toMin(state.cfg.close) - open;
     const st = closed ? "closed" : e > s ? rangeStatus(id, s, e) : "invalid";
     const pill = $("sdStatus");
     pill.className = "pill " + (st === "invalid" ? "closed" : st);
     pill.textContent = { free: "Available", partial: "Partly booked", booked: "Booked", closed: "Closed", invalid: "Check times" }[st];
-    pill.title = st === "closed" || st === "invalid" ? "" : `For ${fmt12(toHHMM(s))} – ${fmt12(toHHMM(e))}`;
+    pill.title = st === "closed" || st === "invalid" ? "" : `For ${fmt12(toHHMM(s))} – ${fmtEnd($("fEnd").value)}`;
     if (closed || e <= s) { prop.hidden = true; return; }
     prop.hidden = false;
     prop.className = "prop " + st;
     prop.style.left = ((s - open) / span * 100) + "%";
     prop.style.width = ((e - s) / span * 100) + "%";
-    prop.title = `Your selection: ${fmt12(toHHMM(s))} – ${fmt12(toHHMM(e))}`;
+    prop.title = `Your selection: ${fmt12(toHHMM(s))} – ${fmtEnd($("fEnd").value)}`;
   }
 
   // ------------------------------------------------------------------
@@ -1165,11 +1165,39 @@
       + (state.cfg.timezone && state.cfg.timezone !== tz ? " (it changes when you save)." : ".")
       + (mine && mine !== tz ? ` Your computer is set to ${esc(mine.replace(/_/g, " "))}.` : "");
   }
+  // ----- shift editor (Booking rules) -----
+  function shiftTimeOpts(v, isEnd) {
+    let h = "";
+    for (let m = 0; m < 1440; m += 30) { const t = toHHMM(m); h += `<option value="${t}" ${t === v ? "selected" : ""}>${fmt12(t)}</option>`; }
+    if (isEnd) h += `<option value="24:00" ${v === "24:00" ? "selected" : ""}>Midnight</option>`;
+    return h;
+  }
+  function shiftRowHtml(sh) {
+    return `<div class="shift-row">
+      <input data-sh="name" value="${esc(sh.name || "")}" maxlength="20" placeholder="Name" aria-label="Shift name">
+      <select data-sh="start" aria-label="Starts">${shiftTimeOpts(sh.start || "07:00")}</select>
+      <span class="to">to</span>
+      <select data-sh="end" aria-label="Ends">${shiftTimeOpts(sh.end || "15:00", true)}</select>
+      <span class="night off">overnight</span>
+      <button type="button" class="sm-btn danger" data-sh-del aria-label="Remove shift">Remove</button></div>`;
+  }
+  function syncShiftRows() {
+    document.querySelectorAll("#shiftList .shift-row").forEach((r) => {
+      const st = toMin(r.querySelector("[data-sh=start]").value), en = toMin(r.querySelector("[data-sh=end]").value);
+      r.querySelector(".night").classList.toggle("off", !(en <= st));
+    });
+    $("addShift").disabled = document.querySelectorAll("#shiftList .shift-row").length >= 8;
+  }
+  function renderShiftEditor(list) {
+    $("shiftList").innerHTML = list.map(shiftRowHtml).join("");
+    syncShiftRows();
+  }
   function fillSettings() {
     const f = $("settingsForm"), s = S();
     const hourOpts = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i).map((h) => `<option value="${h}">${fmt12(toHHMM(h * 60))}</option>`).join("");
     f.open_hour.innerHTML = hourOpts(0, 23); f.close_hour.innerHTML = hourOpts(1, 24);
     for (const k of ["site_name", "roster_days", "week_start", "open_hour", "close_hour", "slot_minutes", "max_days_ahead", "max_hours_per_booking", "max_upcoming_per_person"]) f[k].value = s[k];
+    renderShiftEditor(s.shifts || []);
     f.timezone.innerHTML = tzOptions(s.timezone); f.timezone.value = s.timezone; updateTzHint();
     f.weekends_open.checked = !!s.weekends_open;
     f.allow_past_times.checked = !!s.allow_past_times;
@@ -1184,6 +1212,8 @@
     e.preventDefault();
     const f = e.target, body = {};
     for (const k of ["site_name", "roster_days", "week_start", "open_hour", "close_hour", "slot_minutes", "max_days_ahead", "max_hours_per_booking", "max_upcoming_per_person", "timezone"]) body[k] = f[k].value;
+    body.shifts = [...document.querySelectorAll("#shiftList .shift-row")].map((r) => ({
+      name: r.querySelector("[data-sh=name]").value.trim(), start: r.querySelector("[data-sh=start]").value, end: r.querySelector("[data-sh=end]").value }));
     body.weekends_open = f.weekends_open.checked ? 1 : 0;
     body.allow_past_times = f.allow_past_times.checked ? 1 : 0;
     body.allow_multiple_per_person = f.allow_multiple_per_person.checked ? 1 : 0;
@@ -1279,7 +1309,7 @@
     const ws = clamp(state.winStart || "09:00", open, close - slot);
     let we = clamp(state.winEnd || "17:00", open + slot, close); if (toMin(we) <= toMin(ws)) we = toHHMM(toMin(ws) + slot);
     timeOptions($("winStart"), open, close - slot, ws); timeOptions($("winEnd"), open + slot, close, we);
-    timeOptions($("fStart"), open, close - slot, ws); timeOptions($("fEnd"), open + slot, close, we);
+    timeOptions($("fStart"), open, close - slot, ws); fillEndOptions(we); renderShifts();
     state.winStart = ws; state.winEnd = we;
     $("fSeat").innerHTML = [...state.bookable].map((id) => `<option value="${id}">${dn(id)} · Workstation</option>`).join("");
     if (state.selected && state.bookable.has(state.selected)) $("fSeat").value = state.selected;
@@ -1307,6 +1337,31 @@
       const o = document.createElement("option"); o.value = toHHMM(m); o.textContent = fmt12(toHHMM(m)); sel.appendChild(o);
     }
     if (value) sel.value = value;
+  }
+  // ----- overnight: an end value "07:00+1" means 7 AM the next day -----
+  const is247 = () => toMin(state.cfg.open) === 0 && toMin(state.cfg.close) === 1440;
+  const endMin = (v) => (v || "").endsWith("+1") ? 1440 + toMin(v.slice(0, -2)) : toMin(v);
+  const fmtEnd = (v) => (v || "").endsWith("+1") ? `${fmt12(v.slice(0, -2))} (next day)` : fmt12(v);
+  function fillEndOptions(value) {
+    const sel = $("fEnd"), slot = state.cfg.slot_minutes;
+    timeOptions(sel, toMin(state.cfg.open) + slot, toMin(state.cfg.close), null);
+    if (is247()) {   // the floor never closes: allow ending the next morning
+      for (let m = slot; m <= 12 * 60; m += slot) {
+        const o = document.createElement("option"); o.value = toHHMM(m) + "+1"; o.textContent = `${fmt12(toHHMM(m))} (next day)`; sel.appendChild(o);
+      }
+    }
+    if (value) sel.value = value;
+  }
+  function renderShifts() {
+    const box = $("quickShifts"); if (!box) return;
+    const open = toMin(state.cfg.open), close = toMin(state.cfg.close);
+    box.innerHTML = (S().shifts || []).map((sh, i) => {
+      const s = toMin(sh.start), e = toMin(sh.end), night = e <= s;
+      const ok = night ? is247() : s >= open && e <= close;
+      const short = (t) => fmt12(t).replace(":00", "").replace(" AM", "a").replace(" PM", "p");
+      return `<button type="button" data-shift="${i}" ${ok ? "" : `disabled title="Outside the bookable hours${night ? " (overnight shifts need the floor open 24 hours)" : ""}"`}>
+        <b>${esc(sh.name)}</b><small>${short(sh.start)}–${short(sh.end)}</small></button>`;
+    }).join("");
   }
   // booking form: if the space belongs to an organization, preselect it and explain
   function applySeatOrg(id) {
@@ -1425,18 +1480,19 @@
       $("fStart").value = c.dataset.s; $("fEnd").value = c.dataset.e; renderProposal();
     });
     $("fStart").addEventListener("change", () => {
-      if (toMin($("fEnd").value) <= toMin($("fStart").value)) $("fEnd").value = toHHMM(Math.min(toMin(state.cfg.close), toMin($("fStart").value) + state.cfg.slot_minutes));
+      if (endMin($("fEnd").value) <= toMin($("fStart").value)) $("fEnd").value = toHHMM(Math.min(toMin(state.cfg.close), toMin($("fStart").value) + state.cfg.slot_minutes));
       renderProposal();
     });
     $("fEnd").addEventListener("change", renderProposal);
     $("fSeat").addEventListener("change", (e) => selectSeat(e.target.value));
     $("fDate").addEventListener("change", (e) => e.target.value && setDate(e.target.value));
-    document.querySelectorAll(".quick button").forEach((b) => b.addEventListener("click", () => {
-      const o = state.cfg.open, c = state.cfg.close, noon = toMin("12:00");
-      const mid = noon > toMin(o) && noon < toMin(c) ? "12:00" : toHHMM(Math.round((toMin(o) + toMin(c)) / 2 / state.cfg.slot_minutes) * state.cfg.slot_minutes);
-      const [s, en] = { morning: [o, mid], afternoon: [mid, c], full: [o, c] }[b.dataset.q];
-      $("fStart").value = s; $("fEnd").value = en; renderProposal();
-    }));
+    $("quickShifts").addEventListener("click", (e) => {
+      const b = e.target.closest("[data-shift]"); if (!b || b.disabled) return;
+      const sh = S().shifts[+b.dataset.shift];
+      $("fStart").value = sh.start;
+      $("fEnd").value = toMin(sh.end) <= toMin(sh.start) ? (sh.end === "00:00" ? "24:00" : sh.end + "+1") : sh.end;
+      renderProposal();
+    });
     $("bookForm").addEventListener("submit", async (e) => {
       e.preventDefault();
       const msg = $("formMsg"); msg.className = "form-msg"; msg.textContent = "";
@@ -1446,7 +1502,7 @@
         const { reservation: r } = await api("/api/reservations", { method: "POST", body: JSON.stringify(body) });
         const forOther = !!body.for_user_id;
         if (!forOther) { store.set("ch_dept", body.department || ""); if (state.user) state.user.org = body.department || state.user.org; }
-        toast(`${dn(r.seat_id)} reserved${forOther ? ` for ${r.name}` : ""} · ${fmtDate(r.date, { weekday: "short", month: "short", day: "numeric" })}, ${fmt12(r.start)}–${fmt12(r.end)}`);
+        toast(`${dn(r.seat_id)} reserved${forOther ? ` for ${r.name}` : ""} · ${fmtDate(r.date, { weekday: "short", month: "short", day: "numeric" })}, ${fmt12(r.start)}–${fmt12(r.end)}${r.overnight ? " (next day)" : ""}`);
         $("fNotes").value = "";
         if (r.date !== state.date) setDate(r.date); else await refresh();
       } catch (err) { msg.className = "form-msg err"; msg.textContent = err.message; }
@@ -1569,6 +1625,16 @@
     $("settingsForm").addEventListener("input", () => { $("settingsForm").classList.add("dirty"); $("settingsReset").hidden = false; $("settingsMsg").className = "form-msg"; $("settingsMsg").textContent = "Unsaved changes"; });
     $("settingsForm").addEventListener("change", () => { $("settingsForm").classList.add("dirty"); $("settingsReset").hidden = false; $("settingsMsg").className = "form-msg"; $("settingsMsg").textContent = "Unsaved changes"; });
     $("settingsReset").addEventListener("click", fillSettings);
+    $("addShift").addEventListener("click", () => {
+      $("shiftList").insertAdjacentHTML("beforeend", shiftRowHtml({ name: "", start: "07:00", end: "15:00" }));
+      syncShiftRows(); $("settingsForm").dispatchEvent(new Event("input"));
+      $("shiftList").lastElementChild.querySelector("input").focus();
+    });
+    $("shiftList").addEventListener("click", (e) => {
+      if (!e.target.closest("[data-sh-del]")) return;
+      e.target.closest(".shift-row").remove(); syncShiftRows(); $("settingsForm").dispatchEvent(new Event("input"));
+    });
+    $("shiftList").addEventListener("change", syncShiftRows);
     $("settingsForm").timezone.addEventListener("change", updateTzHint);
     $("fFor").addEventListener("change", () => { renderBookingAs(); if (state.selected) applySeatOrg(state.selected); $("formMsg").textContent = ""; });
     window.addEventListener("beforeunload", (e) => { if (unsavedAdmin()) { e.preventDefault(); e.returnValue = ""; } });

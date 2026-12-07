@@ -106,6 +106,11 @@ booking is in the member's name, follows the member's rules, and records who mad
 skipping organization rules, the priority window and per-person limits, but has no Admin area.
 **Earlier times today:** Booking rules › "Allow booking earlier times today" (on by default) lets someone
 book a window that has already started or passed today, e.g. if they arrived and forgot to book.
+**Shifts:** the booking form's quick buttons are shifts, set in Booking rules › Shifts (default Days 7a–3p,
+Swings 3p–11p, Mids 11p–7a). A shift that ends before it starts is overnight: it's stored as tonight until
+midnight plus tomorrow from midnight, and cancelling either half cancels both. Overnight shifts need the
+floor open 24 hours (Opens 12:00 AM, Closes Midnight). The morning half isn't blocked by weekends or closures.
+**First day of the week:** Booking rules › General; the multi-day roster starts on it.
 **Time zone:** set in Admin › Booking rules › General. All dates and hours use it, so the app shows the
 right time even when the server or container runs on UTC.
 **Additional organizations:** in Admin > Users > Edit, pick one or many organizations under *Can also book for*.

@@ -88,6 +88,11 @@ DEFAULT_SETTINGS = {
     "allow_self_registration": 1,     # 1 = anyone can create an account
     "outsider_days_ahead": 1,         # non-members may book an organization's space this many days ahead
     "roster_days": 5,                 # default range shown in the roster
+    "shifts": [                       # quick-pick buttons on the booking form (end before start = overnight)
+        {"name": "Days", "start": "07:00", "end": "15:00"},
+        {"name": "Swings", "start": "15:00", "end": "23:00"},
+        {"name": "Mids", "start": "23:00", "end": "07:00"},
+    ],
     "week_start": 1,                  # roster weeks begin on: 0=Sun..6=Sat, -1 = the selected date
     "allow_past_times": 1,            # 1 = times earlier today can still be booked (e.g. someone forgot)
     "site_name": "West Wing",
@@ -154,6 +159,8 @@ def init_db():
         if "assigned_user_id" not in cols:
             conn.execute("ALTER TABLE seats ADD COLUMN assigned_user_id TEXT")
         rcols = {r["name"] for r in conn.execute("PRAGMA table_info(reservations)")}
+        if "link_id" not in rcols:   # the two halves of an overnight booking share a link_id
+            conn.execute("ALTER TABLE reservations ADD COLUMN link_id TEXT")
         if "booked_by_id" not in rcols:   # set when someone books on another person's behalf
             conn.execute("ALTER TABLE reservations ADD COLUMN booked_by_id TEXT")
             conn.execute("ALTER TABLE reservations ADD COLUMN booked_by TEXT")
@@ -388,6 +395,7 @@ def row_public(r, include_private=False):
         "start": to_hhmm(r["start_min"]), "end": to_hhmm(r["end_min"]),
         "username": (r["username"] if "username" in r.keys() else None) or "",
         "booked_by": (r["booked_by"] if "booked_by" in r.keys() else None) or "",
+        "linked": bool(r["link_id"]) if "link_id" in r.keys() else False,
     }
     if include_private:
         out.update(email=r["email"], notes=r["notes"] or "", created_at=r["created_at"],
@@ -411,7 +419,26 @@ class ApiError(Exception):
 # ---------------------------------------------------------------------------
 # Booking validation
 # ---------------------------------------------------------------------------
-def validate_booking(conn, p, user, by_admin=False):
+def clean_shifts(v):
+    if not isinstance(v, list) or len(v) > 8:
+        raise ApiError(400, "Shifts must be a list of up to 8.")
+    out = []
+    for i, sh in enumerate(v, 1):
+        if not isinstance(sh, dict):
+            raise ApiError(400, "Each shift needs a name, start and end.")
+        name = str(sh.get("name", "")).strip()[:20]
+        st, en = str(sh.get("start", "")).strip(), str(sh.get("end", "")).strip()
+        if not name:
+            raise ApiError(400, f"Shift {i} needs a name.")
+        if not TIME_RE.match(st) or not TIME_RE.match(en) or st == "24:00":
+            raise ApiError(400, f"{name}: choose a start and end time.")
+        if en == st:
+            raise ApiError(400, f"{name}: start and end can't be the same.")
+        out.append({"name": name, "start": st, "end": en})
+    return out
+
+
+def validate_booking(conn, p, user, by_admin=False, total_minutes=None, continuation=False):
     """Check a booking for `user`. by_admin: an administrator is booking it (for anyone),
     so organization restrictions, the priority window and per-person limits don't apply."""
     cfg = get_settings(conn)
@@ -448,11 +475,12 @@ def validate_booking(conn, p, user, by_admin=False):
     today = today_local()
     if d < today:
         raise ApiError(400, "Reservations can't be made for past dates.")
-    if (d - today).days > cfg["max_days_ahead"]:
+    # continuation = the after-midnight half of an overnight shift; it belongs to the day the shift starts
+    if (d - today).days > cfg["max_days_ahead"] and not continuation:
         raise ApiError(400, f"Reservations open {cfg['max_days_ahead']} days in advance.")
-    if d.weekday() >= 5 and not cfg["weekends_open"]:
+    if d.weekday() >= 5 and not cfg["weekends_open"] and not continuation:
         raise ApiError(400, "The floor is open Monday through Friday.")
-    closed = conn.execute("SELECT reason FROM closures WHERE day=?", (d.isoformat(),)).fetchone()
+    closed = None if continuation else conn.execute("SELECT reason FROM closures WHERE day=?", (d.isoformat(),)).fetchone()
     if closed:
         raise ApiError(400, f"The office is closed that day{': ' + closed['reason'] if closed['reason'] else ''}.")
     if not TIME_RE.match(start) or not TIME_RE.match(end):
@@ -465,7 +493,7 @@ def validate_booking(conn, p, user, by_admin=False):
         raise ApiError(400, f"Bookable hours are {to_hhmm(cfg['open_hour']*60)}–{to_hhmm(cfg['close_hour']*60)}.")
     if e <= s:
         raise ApiError(400, "End time must be after the start time.")
-    if cfg["max_hours_per_booking"] and not elevated and (e - s) > cfg["max_hours_per_booking"] * 60:
+    if cfg["max_hours_per_booking"] and not elevated and (total_minutes or (e - s)) > cfg["max_hours_per_booking"] * 60:
         raise ApiError(400, f"Reservations are limited to {cfg['max_hours_per_booking']} hours.")
     if d == today and not cfg["allow_past_times"]:
         now = now_local()
@@ -696,45 +724,77 @@ class Handler(SimpleHTTPRequestHandler):
                     raise ApiError(403, "You can only book for members of the organizations you manage.")
                 target, booker = allowed[fid], user
             # the person it's for: their membership and limits apply, unless an admin is booking
-            b = validate_booking(conn, payload, target, by_admin=full_booker(user))
-            clash = conn.execute(
-                "SELECT start_min, end_min FROM reservations "
-                "WHERE seat_id=? AND day=? AND start_min<? AND end_min>?",
-                (b["seat_id"], b["day"], b["end_min"], b["start_min"])).fetchone()
-            if clash:
-                # Overlap only: back-to-back bookings (e.g. 09–12 then 12–17) are allowed.
+            end = str(payload.get("end", "")).strip()
+            overnight = end.endswith("+1")
+            if overnight:
+                # e.g. Mids 23:00 -> 07:00: one booking tonight until midnight, one tomorrow from midnight
+                end = end[:-2]
+                if not TIME_RE.match(end) or not TIME_RE.match(str(payload.get("start", ""))):
+                    raise ApiError(400, "Please choose a start and end time.")
                 cfg = get_settings(conn)
-                taken = conn.execute("SELECT start_min, end_min FROM reservations WHERE seat_id=? AND day=? "
-                                     "ORDER BY start_min", (b["seat_id"], b["day"])).fetchall()
-                gaps, cur = [], cfg["open_hour"] * 60
-                for t in taken:
-                    if t["start_min"] > cur:
-                        gaps.append(f"{to_hhmm(cur)}–{to_hhmm(t['start_min'])}")
-                    cur = max(cur, t["end_min"])
-                if cur < cfg["close_hour"] * 60:
-                    gaps.append(f"{to_hhmm(cur)}–{to_hhmm(cfg['close_hour'] * 60)}")
-                free = f" Still free that day: {', '.join(gaps)}." if gaps else " It's fully booked that day."
-                raise ApiError(409, f"{dn(b['seat_id'])} is already reserved "
-                               f"{to_hhmm(clash['start_min'])}–{to_hhmm(clash['end_min'])}.{free}")
-            dup = None if (get_settings(conn)["allow_multiple_per_person"] or b["elevated"]) else conn.execute(
-                "SELECT seat_id, start_min, end_min FROM reservations "
-                "WHERE user_id=? AND day=? AND start_min<? AND end_min>?",
-                (b["user_id"], b["day"], b["end_min"], b["start_min"])).fetchone()
-            if dup:
-                who = f"{target['first_name']} already has" if booker else "You already have"
-                raise ApiError(409, f"{who} {dn(dup['seat_id'])} booked "
-                               f"{to_hhmm(dup['start_min'])}–{to_hhmm(dup['end_min'])} that day.")
-            rid = str(uuid.uuid4())
-            conn.execute(
-                "INSERT INTO reservations (id, seat_id, name, email, department, day, start_min, end_min, "
-                "notes, created_at, user_id, username, booked_by_id, booked_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (rid, b["seat_id"], b["name"], "", b["department"], b["day"], b["start_min"], b["end_min"],
-                 b["notes"], now_local().isoformat(timespec="seconds"), b["user_id"], b["username"],
-                 booker["id"] if booker else None, booker["username"] if booker else None))
-            if b["department"]:  # remember an organization only if the account has none yet
-                conn.execute("UPDATE users SET org=? WHERE id=? AND COALESCE(org,'')=''", (b["department"], b["user_id"]))
-            row = conn.execute("SELECT * FROM reservations WHERE id=?", (rid,)).fetchone()
-        self.send_json(201, {"reservation": row_public(row, True)})
+                if cfg["open_hour"] != 0 or cfg["close_hour"] != 24:
+                    raise ApiError(400, "Overnight bookings need the floor open around the clock. An administrator "
+                                        "can set Opens at 12:00 AM and Closes at midnight in Booking rules.")
+                total = (1440 - to_min(payload["start"])) + to_min(end)
+                nxt = (parse_day(payload.get("date", "")) + timedelta(days=1)).isoformat()
+                parts = [validate_booking(conn, {**payload, "end": "24:00"}, target, full_booker(user), total),
+                         validate_booking(conn, {**payload, "date": nxt, "start": "00:00", "end": end}, target,
+                                          full_booker(user), total, continuation=True)]
+            else:
+                parts = [validate_booking(conn, payload, target, by_admin=full_booker(user))]
+            for b in parts:
+                self._check_free(conn, b, target, booker)
+            link = str(uuid.uuid4()) if len(parts) > 1 else None
+            ids = []
+            for b in parts:
+                ids.append(self._insert_booking(conn, b, booker, link))
+            row = conn.execute("SELECT * FROM reservations WHERE id=?", (ids[0],)).fetchone()
+            out = row_public(row, True)
+            if link:
+                last = conn.execute("SELECT * FROM reservations WHERE id=?", (ids[-1],)).fetchone()
+                out["end"] = to_hhmm(last["end_min"]); out["overnight"] = True; out["end_date"] = last["day"]
+        self.send_json(201, {"reservation": out})
+
+    def _check_free(self, conn, b, target, booker):
+        clash = conn.execute(
+            "SELECT start_min, end_min FROM reservations "
+            "WHERE seat_id=? AND day=? AND start_min<? AND end_min>?",
+            (b["seat_id"], b["day"], b["end_min"], b["start_min"])).fetchone()
+        if clash:
+            # Overlap only: back-to-back bookings (e.g. 09–12 then 12–17) are allowed.
+            cfg = get_settings(conn)
+            taken = conn.execute("SELECT start_min, end_min FROM reservations WHERE seat_id=? AND day=? "
+                                 "ORDER BY start_min", (b["seat_id"], b["day"])).fetchall()
+            gaps, cur = [], cfg["open_hour"] * 60
+            for t in taken:
+                if t["start_min"] > cur:
+                    gaps.append(f"{to_hhmm(cur)}–{to_hhmm(t['start_min'])}")
+                cur = max(cur, t["end_min"])
+            if cur < cfg["close_hour"] * 60:
+                gaps.append(f"{to_hhmm(cur)}–{to_hhmm(cfg['close_hour'] * 60)}")
+            free = f" Still free that day: {', '.join(gaps)}." if gaps else " It's fully booked that day."
+            raise ApiError(409, f"{dn(b['seat_id'])} is already reserved "
+                           f"{to_hhmm(clash['start_min'])}–{to_hhmm(clash['end_min'])}.{free}")
+        dup = None if (get_settings(conn)["allow_multiple_per_person"] or b["elevated"]) else conn.execute(
+            "SELECT seat_id, start_min, end_min FROM reservations "
+            "WHERE user_id=? AND day=? AND start_min<? AND end_min>?",
+            (b["user_id"], b["day"], b["end_min"], b["start_min"])).fetchone()
+        if dup:
+            who = f"{target['first_name']} already has" if booker else "You already have"
+            raise ApiError(409, f"{who} {dn(dup['seat_id'])} booked "
+                           f"{to_hhmm(dup['start_min'])}–{to_hhmm(dup['end_min'])} that day.")
+
+    def _insert_booking(self, conn, b, booker, link):
+        rid = str(uuid.uuid4())
+        conn.execute(
+            "INSERT INTO reservations (id, seat_id, name, email, department, day, start_min, end_min, notes, "
+            "created_at, user_id, username, booked_by_id, booked_by, link_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (rid, b["seat_id"], b["name"], "", b["department"], b["day"], b["start_min"], b["end_min"],
+             b["notes"], now_local().isoformat(timespec="seconds"), b["user_id"], b["username"],
+             booker["id"] if booker else None, booker["username"] if booker else None, link))
+        if b["department"]:  # remember an organization only if the account has none yet
+            conn.execute("UPDATE users SET org=? WHERE id=? AND COALESCE(org,'')=''", (b["department"], b["user_id"]))
+        return rid
 
     def cancel(self, rid, user):
         with _db_lock, db() as conn:
@@ -744,8 +804,15 @@ class Handler(SimpleHTTPRequestHandler):
             mine = row["user_id"] == user["id"] or row["booked_by_id"] == user["id"]
             if not mine and not any(p["id"] == row["user_id"] for p in bookable_people(conn, user)):
                 raise ApiError(403, "Only the person it's for, whoever booked it, or their group admin can cancel this reservation.")
-            conn.execute("DELETE FROM reservations WHERE id=?", (rid,))
+            self._delete_linked(conn, row)
         self.send_json(200, {"cancelled": rid})
+
+    @staticmethod
+    def _delete_linked(conn, row):
+        """Delete a reservation; for an overnight booking, both halves."""
+        if row["link_id"]:
+            return conn.execute("DELETE FROM reservations WHERE link_id=?", (row["link_id"],)).rowcount
+        return conn.execute("DELETE FROM reservations WHERE id=?", (row["id"],)).rowcount
 
     # ---------- user accounts ----------
     def first_setup(self, p):
@@ -1064,6 +1131,9 @@ class Handler(SimpleHTTPRequestHandler):
     def admin_settings(self, p):
         clean = {}
         for k, v in p.items():
+            if k == "shifts":
+                clean[k] = clean_shifts(v)
+                continue
             if k not in SETTING_RULES:
                 continue
             typ, lo, hi = SETTING_RULES[k]
@@ -1135,7 +1205,8 @@ class Handler(SimpleHTTPRequestHandler):
 
     def admin_cancel(self, rid):
         with _db_lock, db() as conn:
-            n = conn.execute("DELETE FROM reservations WHERE id=?", (rid,)).rowcount
+            row = conn.execute("SELECT * FROM reservations WHERE id=?", (rid,)).fetchone()
+            n = self._delete_linked(conn, row) if row else 0
         if not n:
             raise ApiError(404, "Reservation not found.")
         self.send_json(200, {"cancelled": rid})
