@@ -1302,7 +1302,7 @@
     const u = bookingFor() || {}, primary = org && (u.org || "").toLowerCase() === org.name.toLowerCase();
     const you = u.id === state.user?.id, their = you ? "Your" : `${esc(u.first_name)}'s`;
     const member = org && (primary || (u.extra_orgs || []).includes(org.id));
-    const elevated = u.is_admin || u.can_book_any, days = +S().outsider_days_ahead;
+    const elevated = u.is_admin || u.can_book_any || state.user?.is_admin, days = +S().outsider_days_ahead;
     const win = days === 0 ? "on the day" : days === 1 ? "the day before or on the day" : `up to ${days} days ahead`;
     if (u.org && state.orgs.some((o) => o.name === u.org)) $("fDept").value = u.org;
     else if (!you) $("fDept").value = "";
@@ -1312,7 +1312,7 @@
     const dot = `<i class="org-dot" style="background:${org.color}"></i>`;
     if (primary) note.innerHTML = `${dot}${their} organization's space (<b>${esc(org.name)}</b>). Members get priority.`;
     else if (member) note.innerHTML = `${dot}Belongs to <b>${esc(org.name)}</b>. An administrator has given ${you ? "you" : esc(u.first_name)} member access, so ${you ? "you get" : "they get"} priority too.`;
-    else if (u.is_admin) note.innerHTML = `${dot}Belongs to <b>${esc(org.name)}</b>. As an admin ${you ? "you" : esc(u.first_name)} can book it any time.`;
+    else if (u.is_admin || state.user?.is_admin) note.innerHTML = `${dot}Belongs to <b>${esc(org.name)}</b>. As an admin you can book it${you ? "" : ` for ${esc(u.first_name)}`} any time.`;
     else if (restrict && !elevated) note.innerHTML = `${dot}Reserved for <b>${esc(org.name)}</b>. Only its members can book this space${you ? "" : `, and ${esc(u.first_name)} isn't one`}.`;
     else note.innerHTML = `${dot}Belongs to <b>${esc(org.name)}</b>, whose members get priority. ${you ? "You" : esc(u.first_name)} can book it ${win}.`;
   }

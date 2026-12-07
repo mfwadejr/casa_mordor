@@ -394,7 +394,9 @@ class ApiError(Exception):
 # ---------------------------------------------------------------------------
 # Booking validation
 # ---------------------------------------------------------------------------
-def validate_booking(conn, p, user):
+def validate_booking(conn, p, user, by_admin=False):
+    """Check a booking for `user`. by_admin: an administrator is booking it (for anyone),
+    so organization restrictions, the priority window and per-person limits don't apply."""
     cfg = get_settings(conn)
     seat_id = str(p.get("seat_id", "")).upper().strip()
     name = f"{user['first_name']} {user['last_name']}"
@@ -405,7 +407,7 @@ def validate_booking(conn, p, user):
     seat = conn.execute("SELECT * FROM seats WHERE id=?", (seat_id,)).fetchone()
     if not seat or seat["status"] != "shared":
         raise ApiError(400, "That space is not available for reservation.")
-    is_admin = bool(user["is_admin"])
+    is_admin = bool(user["is_admin"]) or by_admin
     elevated = is_admin or bool(user["can_book_any"])          # "Book any space" role or admin
     d = parse_day(p.get("date", ""))
     if seat["org_id"]:
@@ -675,7 +677,8 @@ class Handler(SimpleHTTPRequestHandler):
                 if fid not in allowed:
                     raise ApiError(403, "You can only book for members of the organizations you manage.")
                 target, booker = allowed[fid], user
-            b = validate_booking(conn, payload, target)   # the person it's for: their membership and limits apply
+            # the person it's for: their membership and limits apply, unless an admin is booking
+            b = validate_booking(conn, payload, target, by_admin=bool(user["is_admin"]))
             clash = conn.execute(
                 "SELECT start_min, end_min FROM reservations "
                 "WHERE seat_id=? AND day=? AND start_min<? AND end_min>?",
