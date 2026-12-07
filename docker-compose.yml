@@ -1,0 +1,19 @@
+services:
+  cubicle-hotel:
+    build: .
+    image: cubicle-hotel:latest
+    container_name: cubicle-hotel
+    ports:
+      - "8686:8080"
+    environment:
+      TZ: America/New_York
+      # The administrator account is created in the browser the first time you open the app.
+      # Initial booking rules (first start only; edit later in Admin > Booking rules)
+      OPEN_HOUR: "7"
+      CLOSE_HOUR: "19"
+      MAX_DAYS_AHEAD: "60"
+    volumes:
+      - cubicle-data:/data
+    restart: unless-stopped
+volumes:
+  cubicle-data:

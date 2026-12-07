@@ -1,0 +1,121 @@
+# Cubicle Hotel – Workspace Reservations
+
+An interactive floor-plan app for reserving hoteling spaces in the West Wing.
+Bookable spaces: **027–036** and **049, 050** (all workstations; shown without the T used internally, e.g. T027).
+
+## Run it (Docker)
+
+```bash
+docker compose up -d --build
+open http://localhost:8686
+```
+
+Stop: `docker compose down`  ·  Logs: `docker compose logs -f`
+Reservations are stored in SQLite on the named volume `cubicle-data`, so they survive restarts and rebuilds.
+To wipe all data: `docker compose down -v`.
+
+## Run the published image (no build needed)
+
+Every push to `main` builds the image with GitHub Actions and publishes it to
+`ghcr.io/mfwadejr/casa_mordor` (works on Apple-silicon Macs and Intel/AMD servers).
+To run that image instead of building locally, change the top of `docker-compose.yml` to:
+
+```yaml
+services:
+  cubicle-hotel:
+    image: ghcr.io/mfwadejr/casa_mordor:latest
+    # build: .        # not needed when pulling the published image
+```
+
+then:
+
+```bash
+docker compose pull && docker compose up -d
+```
+
+If the image is private, sign in to the registry once first (use a personal access token with
+`read:packages`; type it at the prompt, don't put it in files):
+
+```bash
+docker login ghcr.io -u mfwadejr
+```
+
+To update later: `docker compose pull && docker compose up -d`. Your data stays on the `cubicle-data` volume.
+
+## First start
+
+Open the app in a browser right after the first `docker compose up`. It shows **Set up Cubicle Hotel**:
+enter your first name, last name and a password. Your username is filled in as first name plus last
+initial (for example **MarvinW**) and becomes the administrator account. The setup screen only appears
+while no administrator exists, so complete it straight away.
+
+## How it works
+
+- **Accounts:** everything requires signing in. Signed-out visitors see only the sign-in page; the
+  floor plan, roster and reservations are not shown or sent until someone signs in. People create their own
+  account (**Sign in → Create account**) with first name, last name and a password. Usernames are the
+  first name plus last initial, e.g. **MarvinW** (add a number if taken: MarvinW2). No emails are sent:
+  if someone forgets their password, an admin resets it.
+- **Floor plan:** click a highlighted space, choose date, hours and organization, then **Reserve space**.
+  Colors reflect the time window picked in the toolbar.
+- **Roster:** a single-day timeline, or a 5/10/20-day grid (default set in Admin). Click a cell to book it.
+- **My reservations:** your upcoming bookings (from the menu under your username); cancel any of them.
+- **Change password:** from the menu under your username.
+
+## Admin tab (admins only)
+
+The first admin is created on the setup screen the first time the app is opened (see First start).
+Admins can make other users admins (and remove that role) in **Admin > Users**. There is always at
+least one active admin: you can't remove your own admin role, or disable or delete yourself.
+
+| Section | What you can do |
+|---|---|
+| Spaces | Mark any space on the plan **Shared**, **Assigned** (to a named person/team) or **Out of service**, with a note, and set its **organization**. Tick several spaces (or click them on the mini plan) to set organization or status in bulk. If a space has upcoming bookings you're asked whether to cancel them. |
+| Organizations | Create teams such as FWOPS or NetOpsT3, each with a color. Rename, recolor or delete them. |
+| Users | Create accounts (admins may choose any username, e.g. FrontDesk), edit names/organizations, **reset passwords** to a temporary one (the person must choose a new password at next sign-in), set each person's **role** (User / Book any space / Admin), disable or delete accounts. |
+| Reservations | Filter by date range, space, or name/username/organization; cancel any booking; **Export CSV**. |
+| Booking rules | Site name, open/close hours, 15/30/60-min increments, weekend bookings, booking window (days ahead), max hours per booking, max upcoming bookings per person, allow one person to hold multiple spaces at once, only that organization can book its spaces, let people create their own accounts, default roster range. |
+| Closures | Block whole days (holidays, moves). Existing bookings that day can be cancelled. |
+| Usage | Utilization %, hours, reservations and unique people per space for any date range. |
+
+Sign-ins last 30 days. Five wrong passwords lock that username for 5 minutes.
+Nobody is emailed (no mail server is configured).
+
+## Roles and organization spaces
+
+| Role | Can do |
+|---|---|
+| User | Book unassigned shared spaces and their own organization's spaces, within the booking rules. |
+| Book any space | Also book other organizations' spaces (within the priority window), and isn't held to the per-person limits (max hours, max upcoming, one space at a time). |
+| Admin | Everything, any space at any time, plus the Admin area. |
+
+**Membership** is the organization on a person's account (chosen at sign-up, editable by admins in Users).
+**Additional organizations:** in Admin > Users > Edit, pick one or many organizations under *Can also book for*.
+The person is then treated as a member of each one (books its spaces even when restricted, and gets members'
+priority). They show as `+ NAME` chips next to the primary organization in the Users table.
+**Anyone can book any space** (Booking rules) lifts the organization restriction for everyone.
+**Priority:** members can book their organization's spaces as far ahead as the booking window allows; everyone
+else (except admins) only within *Non-members can book up to N days ahead* (default 1 = the day before or the day).
+
+## Configuration (docker-compose.yml, environment section)
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `OPEN_HOUR` / `CLOSE_HOUR` | 7 / 19 | Initial bookable hours (then edit in Admin) |
+| `MAX_DAYS_AHEAD` | 60 | Initial booking window (then edit in Admin) |
+| `TZ` | America/New_York | Server time zone (used for "today") |
+
+Host port is **8686** (`ports:` in docker-compose.yml). Which spaces are bookable is managed in
+Admin > Spaces; the floor-plan drawing is `PLAN_SPACES` / `drawPlan()` in `app/static/app.js`.
+
+## Notes
+
+No dependencies outside the Python standard library. Passwords are stored as salted PBKDF2-SHA256
+hashes. Serve it over HTTPS (for example behind a reverse proxy) if people sign in across a network.
+
+## API
+
+- `GET  /api/config` (signed out: only what the sign-in page needs) · `GET /api/reservations?date=YYYY-MM-DD` (signed in)
+- `POST /api/auth/register` · `POST /api/auth/login` · `POST /api/auth/logout` · `GET /api/auth/me` · `POST /api/auth/password`
+- `POST /api/reservations` `{seat_id,date,start,end,department?,notes?}` · `GET /api/reservations/mine` · `DELETE /api/reservations/{id}` (signed in; header `X-Session-Token`)
+- `/api/admin/...` (signed-in admin)

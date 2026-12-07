@@ -1,0 +1,1113 @@
+"""
+Cubicle Hotel - workspace reservation service.
+
+Zero external dependencies: Python standard library HTTP server + SQLite.
+Serves the single-page UI from ./static and a JSON API under /api.
+Admin endpoints live under /api/admin and require a signed-in user account
+with the administrator role. The first admin is created in the browser on first start
+(/api/setup), which only works while no administrator exists.
+"""
+import csv
+import hashlib
+import hmac
+import io
+import json
+import os
+import re
+import secrets
+import sqlite3
+import threading
+import time
+import uuid
+from datetime import date, datetime, timedelta
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+STATIC_DIR = os.path.join(HERE, "static")
+DB_PATH = os.environ.get("DB_PATH", os.path.join(HERE, "data", "reservations.db"))
+PORT = int(os.environ.get("PORT", "8080"))
+USER_SESSION_DAYS = 30
+PBKDF2_ITERS = 200_000
+# Username format: first name capitalised + last initial, e.g. MarvinW (optional digits for duplicates: MarvinW2)
+USERNAME_RE = re.compile(r"^[A-Z][a-z]+[A-Z][0-9]{0,2}$")
+MIN_PASSWORD = 8
+_login_fails = {}  # username.lower() -> [count, locked_until]
+
+# ---------------------------------------------------------------------------
+# Space inventory: every labelled space drawn on the floor plan.
+# status: shared (bookable) | assigned (dedicated to a person) | out_of_service
+# ---------------------------------------------------------------------------
+INITIAL_SHARED = {f"T0{n}" for n in range(27, 37)} | {"T049", "T050"}
+ALL_SPACES = [f"T0{n}" for n in range(25, 37)] + ["T049", "T050"]  # T025/T026 shown as assigned context
+OFFICES = set()  # T049/T050 are treated as workstations like the rest
+
+# Default settings (env vars seed them on first start; afterwards edit in Admin)
+DEFAULT_SETTINGS = {
+    "open_hour": int(os.environ.get("OPEN_HOUR", "7")),
+    "close_hour": int(os.environ.get("CLOSE_HOUR", "19")),
+    "slot_minutes": 30,
+    "max_days_ahead": int(os.environ.get("MAX_DAYS_AHEAD", "60")),
+    "max_hours_per_booking": 0,       # 0 = no limit
+    "max_upcoming_per_person": 0,     # 0 = no limit
+    "weekends_open": 0,
+    "allow_multiple_per_person": 0,   # 1 = a person may hold several spaces at once
+    "restrict_org_spaces": 1,         # 1 = org cubes bookable only by that org
+    "allow_self_registration": 1,     # 1 = anyone can create an account
+    "outsider_days_ahead": 1,         # non-members may book an organization's space this many days ahead
+    "roster_days": 5,                 # default range shown in the roster
+    "site_name": "West Wing",
+}
+SETTING_RULES = {
+    "open_hour": (int, 0, 23), "close_hour": (int, 1, 24),
+    "slot_minutes": (int, 15, 60), "max_days_ahead": (int, 1, 365),
+    "max_hours_per_booking": (int, 0, 24), "max_upcoming_per_person": (int, 0, 100),
+    "weekends_open": (int, 0, 1), "allow_multiple_per_person": (int, 0, 1), "restrict_org_spaces": (int, 0, 1), "allow_self_registration": (int, 0, 1), "outsider_days_ahead": (int, 0, 365), "roster_days": (int, 1, 31), "site_name": (str, 1, 60),
+}
+
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+TIME_RE = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$|^24:00$")
+_db_lock = threading.Lock()
+
+
+# ---------------------------------------------------------------------------
+# Database
+# ---------------------------------------------------------------------------
+def db():
+    conn = sqlite3.connect(DB_PATH, timeout=10)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def init_db():
+    os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
+    with db() as conn:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS reservations (
+                id TEXT PRIMARY KEY, seat_id TEXT NOT NULL, name TEXT NOT NULL,
+                email TEXT NOT NULL, department TEXT, day TEXT NOT NULL,
+                start_min INTEGER NOT NULL, end_min INTEGER NOT NULL,
+                notes TEXT, created_at TEXT NOT NULL);
+            CREATE INDEX IF NOT EXISTS ix_res_day ON reservations(day);
+            CREATE INDEX IF NOT EXISTS ix_res_email ON reservations(email);
+            CREATE TABLE IF NOT EXISTS seats (
+                id TEXT PRIMARY KEY, type TEXT NOT NULL, status TEXT NOT NULL,
+                assigned_to TEXT, note TEXT, sort INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS closures (day TEXT PRIMARY KEY, reason TEXT);
+            CREATE TABLE IF NOT EXISTS organizations (
+                id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                color TEXT NOT NULL, sort INTEGER NOT NULL DEFAULT 0);
+            """
+        )
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS users (
+                id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                first_name TEXT NOT NULL, last_name TEXT NOT NULL, org TEXT,
+                pw_hash TEXT NOT NULL, must_change INTEGER NOT NULL DEFAULT 0,
+                disabled INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, last_login TEXT);
+            CREATE TABLE IF NOT EXISTS user_sessions (
+                token TEXT PRIMARY KEY, user_id TEXT NOT NULL, expires REAL NOT NULL);
+            """
+        )
+        cols = {r["name"] for r in conn.execute("PRAGMA table_info(seats)")}
+        if "org_id" not in cols:
+            conn.execute("ALTER TABLE seats ADD COLUMN org_id TEXT")
+        if "assigned_user_id" not in cols:
+            conn.execute("ALTER TABLE seats ADD COLUMN assigned_user_id TEXT")
+        rcols = {r["name"] for r in conn.execute("PRAGMA table_info(reservations)")}
+        if "user_id" not in rcols:
+            conn.execute("ALTER TABLE reservations ADD COLUMN user_id TEXT")
+            conn.execute("ALTER TABLE reservations ADD COLUMN username TEXT")
+        conn.execute("CREATE INDEX IF NOT EXISTS ix_res_user ON reservations(user_id)")
+        ucols = {r["name"] for r in conn.execute("PRAGMA table_info(users)")}
+        if "is_admin" not in ucols:
+            conn.execute("ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0")
+        if "can_book_any" not in ucols:
+            conn.execute("ALTER TABLE users ADD COLUMN can_book_any INTEGER NOT NULL DEFAULT 0")
+        if "extra_orgs" not in ucols:
+            # JSON list of organization ids this person may also book as a member
+            conn.execute("ALTER TABLE users ADD COLUMN extra_orgs TEXT NOT NULL DEFAULT '[]'")
+        conn.execute("DELETE FROM user_sessions WHERE expires < ?", (time.time(),))
+        for i, sid in enumerate(ALL_SPACES):
+            conn.execute(
+                "INSERT OR IGNORE INTO seats(id,type,status,assigned_to,note,sort) VALUES (?,?,?,?,?,?)",
+                (sid, "office" if sid in OFFICES else "workstation",
+                 "shared" if sid in INITIAL_SHARED else "assigned", "", "", i),
+            )
+        conn.execute("UPDATE seats SET type='workstation' WHERE type='office'")
+        # drop spaces no longer on the plan (and any of their bookings)
+        marks = ",".join("?" * len(ALL_SPACES))
+        conn.execute(f"DELETE FROM reservations WHERE seat_id NOT IN ({marks})", ALL_SPACES)
+        conn.execute(f"DELETE FROM seats WHERE id NOT IN ({marks})", ALL_SPACES)
+        for k, v in DEFAULT_SETTINGS.items():
+            conn.execute("INSERT OR IGNORE INTO settings VALUES (?,?)", (k, json.dumps(v)))
+
+
+def get_settings(conn):
+    s = dict(DEFAULT_SETTINGS)
+    for r in conn.execute("SELECT key, value FROM settings"):
+        s[r["key"]] = json.loads(r["value"])
+    return s
+
+
+def seat_dict(r):
+    is_office = r["type"] == "office"
+    return {
+        "id": r["id"], "type": r["type"], "status": r["status"],
+        "assigned_to": r["assigned_to"] or "", "note": r["note"] or "",
+        "org_id": r["org_id"] if "org_id" in r.keys() else None,
+        "assigned_user_id": (r["assigned_user_id"] if "assigned_user_id" in r.keys() else None) or None,
+        "label": "Enclosed focus office" if is_office else "Open workstation",
+        "features": (["Enclosed / acoustic privacy", "Monitor", "Power & data"] if is_office
+                     else ["Height-adjustable desk", "Monitor", "Power & data"]),
+    }
+
+
+HEX_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+
+
+def hash_password(pw):
+    salt = secrets.token_bytes(16)
+    dk = hashlib.pbkdf2_hmac("sha256", pw.encode(), salt, PBKDF2_ITERS)
+    return f"pbkdf2_sha256${PBKDF2_ITERS}${salt.hex()}${dk.hex()}"
+
+
+def check_password(pw, stored):
+    try:
+        _, iters, salt, digest = stored.split("$")
+        dk = hashlib.pbkdf2_hmac("sha256", pw.encode(), bytes.fromhex(salt), int(iters))
+        return hmac.compare_digest(dk.hex(), digest)
+    except (ValueError, AttributeError):
+        return False
+
+
+def check_new_password(pw):
+    if len(pw) < MIN_PASSWORD:
+        raise ApiError(400, f"Password must be at least {MIN_PASSWORD} characters.")
+    if len(pw) > 128:
+        raise ApiError(400, "Password is too long.")
+
+
+def temp_password():
+    # readable, easy to read aloud: Welcome-4821
+    return f"Welcome-{secrets.randbelow(9000) + 1000}"
+
+
+def extra_org_ids(r):
+    try:
+        v = json.loads(r["extra_orgs"]) if "extra_orgs" in r.keys() and r["extra_orgs"] else []
+        return [str(x) for x in v if isinstance(x, str)]
+    except (ValueError, TypeError):
+        return []
+
+
+def clean_extra_orgs(conn, value):
+    if not isinstance(value, list):
+        raise ApiError(400, "Additional organizations must be a list.")
+    known = {r["id"] for r in conn.execute("SELECT id FROM organizations")}
+    out = []
+    for x in value:
+        x = str(x)
+        if x not in known:
+            raise ApiError(400, "One of the selected organizations no longer exists. Reload and try again.")
+        if x not in out:
+            out.append(x)
+    return json.dumps(out)
+
+
+def user_public(r):
+    return {"id": r["id"], "username": r["username"], "first_name": r["first_name"],
+            "last_name": r["last_name"], "name": f"{r['first_name']} {r['last_name']}",
+            "org": r["org"] or "", "must_change": bool(r["must_change"]),
+            "is_admin": bool(r["is_admin"]) if "is_admin" in r.keys() else False,
+            "can_book_any": bool(r["can_book_any"]) if "can_book_any" in r.keys() else False,
+            "extra_orgs": extra_org_ids(r),
+            "role": user_role(r)}
+
+
+def user_role(r):
+    keys = r.keys()
+    if "is_admin" in keys and r["is_admin"]:
+        return "admin"
+    if "can_book_any" in keys and r["can_book_any"]:
+        return "any_space"
+    return "user"
+
+
+ROLES = {"user": (0, 0), "any_space": (0, 1), "admin": (1, 0)}  # role -> (is_admin, can_book_any)
+
+
+def clean_name(v, field):
+    v = re.sub(r"\s+", " ", str(v or "")).strip()
+    if not (1 <= len(v) <= 40) or not re.fullmatch(r"[A-Za-zÀ-ÿ' .-]+", v):
+        raise ApiError(400, f"Enter a valid {field}.")
+    if v.islower() or v.isupper():  # "dave" / "DAVE" -> "Dave"
+        v = v.title()
+    return v
+
+
+ADMIN_USERNAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9._-]{1,29}$")
+
+
+def check_username_admin(u):
+    """Admins may choose any simple username (letters, digits, . _ -)."""
+    u = str(u or "").strip()
+    if not ADMIN_USERNAME_RE.match(u):
+        raise ApiError(400, "Usernames are 2–30 characters: letters, digits, dot, dash or underscore, starting with a letter.")
+    return u
+
+
+def check_username(u):
+    u = str(u or "").strip()
+    if not USERNAME_RE.match(u):
+        raise ApiError(400, "Username must be your first name with a capital letter, then your last "
+                            "initial in capitals, for example MarvinW. Add a number if it's taken, e.g. MarvinW2.")
+    return u
+
+
+def org_list(conn):
+    rows = conn.execute(
+        "SELECT o.*, (SELECT COUNT(*) FROM seats s WHERE s.org_id=o.id) AS spaces "
+        "FROM organizations o ORDER BY o.sort, o.name COLLATE NOCASE").fetchall()
+    return [{"id": r["id"], "name": r["name"], "color": r["color"], "spaces": r["spaces"]} for r in rows]
+
+
+def dn(sid):
+    """Cubicle numbers are shown without the leading T (T027 -> 027)."""
+    return str(sid or "")[1:] if str(sid or "").startswith("T") else str(sid or "")
+
+
+def to_min(hhmm):
+    h, m = hhmm.split(":")
+    return int(h) * 60 + int(m)
+
+
+def to_hhmm(mins):
+    return f"{mins // 60:02d}:{mins % 60:02d}"
+
+
+def row_public(r, include_private=False):
+    out = {
+        "id": r["id"], "seat_id": r["seat_id"], "name": r["name"],
+        "department": r["department"] or "", "date": r["day"],
+        "start": to_hhmm(r["start_min"]), "end": to_hhmm(r["end_min"]),
+        "username": (r["username"] if "username" in r.keys() else None) or "",
+    }
+    if include_private:
+        out.update(email=r["email"], notes=r["notes"] or "", created_at=r["created_at"],
+                   username=(r["username"] if "username" in r.keys() else None) or "")
+    return out
+
+
+def parse_day(s, field="date"):
+    try:
+        return date.fromisoformat(str(s))
+    except ValueError:
+        raise ApiError(400, f"Invalid {field}.")
+
+
+class ApiError(Exception):
+    def __init__(self, status, message, **extra):
+        super().__init__(message)
+        self.status, self.message, self.extra = status, message, extra
+
+
+# ---------------------------------------------------------------------------
+# Booking validation
+# ---------------------------------------------------------------------------
+def validate_booking(conn, p, user):
+    cfg = get_settings(conn)
+    seat_id = str(p.get("seat_id", "")).upper().strip()
+    name = f"{user['first_name']} {user['last_name']}"
+    dept = str(p.get("department", "")).strip()[:80]
+    notes = str(p.get("notes", "")).strip()[:500]
+    start, end = str(p.get("start", "")).strip(), str(p.get("end", "")).strip()
+
+    seat = conn.execute("SELECT * FROM seats WHERE id=?", (seat_id,)).fetchone()
+    if not seat or seat["status"] != "shared":
+        raise ApiError(400, "That space is not available for reservation.")
+    is_admin = bool(user["is_admin"])
+    elevated = is_admin or bool(user["can_book_any"])          # "Book any space" role or admin
+    d = parse_day(p.get("date", ""))
+    if seat["org_id"]:
+        org = conn.execute("SELECT name FROM organizations WHERE id=?", (seat["org_id"],)).fetchone()
+        # membership comes from the person's account organization (set at sign-up or by an admin),
+        # plus any additional organizations an administrator has granted them
+        member = bool(org) and ((user["org"] or "").lower() == org["name"].lower()
+                                or seat["org_id"] in extra_org_ids(user))
+        if org and not member:
+            if cfg["restrict_org_spaces"] and not elevated:
+                raise ApiError(400, f"{dn(seat_id)} is reserved for {org['name']}. "
+                                    f"Ask an administrator if you need to book it.")
+            # priority: members get first pick; others may only book close to the date
+            ahead = (d - date.today()).days
+            if not is_admin and ahead > cfg["outsider_days_ahead"]:
+                n = cfg["outsider_days_ahead"]
+                when = "on the day" if n == 0 else ("the day before or on the day" if n == 1 else f"up to {n} days ahead")
+                opens = (d - timedelta(days=n)).strftime("%a %b %-d")
+                raise ApiError(400, f"{dn(seat_id)} belongs to {org['name']}, whose members get priority. "
+                                    f"Others can book it {when} (from {opens}).")
+    today = date.today()
+    if d < today:
+        raise ApiError(400, "Reservations can't be made for past dates.")
+    if (d - today).days > cfg["max_days_ahead"]:
+        raise ApiError(400, f"Reservations open {cfg['max_days_ahead']} days in advance.")
+    if d.weekday() >= 5 and not cfg["weekends_open"]:
+        raise ApiError(400, "The floor is open Monday through Friday.")
+    closed = conn.execute("SELECT reason FROM closures WHERE day=?", (d.isoformat(),)).fetchone()
+    if closed:
+        raise ApiError(400, f"The office is closed that day{': ' + closed['reason'] if closed['reason'] else ''}.")
+    if not TIME_RE.match(start) or not TIME_RE.match(end):
+        raise ApiError(400, "Please choose a start and end time.")
+    s, e = to_min(start), to_min(end)
+    slot = cfg["slot_minutes"]
+    if s % slot or e % slot:
+        raise ApiError(400, f"Times must be in {slot}-minute increments.")
+    if s < cfg["open_hour"] * 60 or e > cfg["close_hour"] * 60:
+        raise ApiError(400, f"Bookable hours are {to_hhmm(cfg['open_hour']*60)}–{to_hhmm(cfg['close_hour']*60)}.")
+    if e <= s:
+        raise ApiError(400, "End time must be after the start time.")
+    if cfg["max_hours_per_booking"] and not elevated and (e - s) > cfg["max_hours_per_booking"] * 60:
+        raise ApiError(400, f"Reservations are limited to {cfg['max_hours_per_booking']} hours.")
+    if d == today:
+        now = datetime.now()
+        if e <= now.hour * 60 + now.minute:
+            raise ApiError(400, "That time window has already passed.")
+    if cfg["max_upcoming_per_person"] and not elevated:
+        n = conn.execute("SELECT COUNT(*) FROM reservations WHERE user_id=? AND day>=?",
+                         (user["id"], today.isoformat())).fetchone()[0]
+        if n >= cfg["max_upcoming_per_person"]:
+            raise ApiError(400, f"You can hold at most {cfg['max_upcoming_per_person']} upcoming reservations.")
+    return dict(seat_id=seat_id, name=name, department=dept, user_id=user["id"], elevated=elevated,
+                username=user["username"], notes=notes, day=d.isoformat(), start_min=s, end_min=e)
+
+
+# ---------------------------------------------------------------------------
+# HTTP handler
+# ---------------------------------------------------------------------------
+class Handler(SimpleHTTPRequestHandler):
+    server_version = "CubicleHotel/2.0"
+
+    def __init__(self, *a, **kw):
+        super().__init__(*a, directory=STATIC_DIR, **kw)
+
+    def log_message(self, fmt, *args):
+        print("%s - %s" % (self.address_string(), fmt % args), flush=True)
+
+    # ---------- helpers ----------
+    def send_json(self, status, payload):
+        self._responded = True
+        body = json.dumps(payload).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def read_json(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        if length > 20_000:
+            raise ApiError(413, "Request too large.")
+        try:
+            return json.loads(self.rfile.read(length) or b"{}")
+        except json.JSONDecodeError:
+            raise ApiError(400, "Invalid JSON.")
+
+    def require_admin(self):
+        user = self.require_user()
+        if not user["is_admin"]:
+            raise ApiError(403, "Administrators only.")
+        return user
+
+    def require_user(self, allow_must_change=False):
+        tok = self.headers.get("X-Session-Token", "")
+        if tok:
+            with db() as conn:
+                row = conn.execute(
+                    "SELECT u.* FROM user_sessions s JOIN users u ON u.id=s.user_id "
+                    "WHERE s.token=? AND s.expires>?", (tok, time.time())).fetchone()
+            if row and not row["disabled"]:
+                if row["must_change"] and not allow_must_change:
+                    raise ApiError(403, "Set a new password before continuing.", must_change=True)
+                return row
+        raise ApiError(401, "Sign in to continue.", signin=True)
+
+    def _new_session(self, conn, uid):
+        tok = secrets.token_urlsafe(32)
+        conn.execute("INSERT INTO user_sessions VALUES (?,?,?)", (tok, uid, time.time() + USER_SESSION_DAYS * 86400))
+        conn.execute("UPDATE users SET last_login=? WHERE id=?", (datetime.now().isoformat(timespec="seconds"), uid))
+        return tok
+
+    def route(self, method):
+        url = urlparse(self.path)
+        q = {k: v[0] for k, v in parse_qs(url.query).items()}
+        path = url.path.rstrip("/")
+        try:
+            # ----- public -----
+            if method == "GET" and path == "/api/health":
+                return self.send_json(200, {"ok": True})
+            if method == "GET" and path == "/api/config":
+                return self.config()
+            if method == "GET" and path == "/api/reservations":
+                self.require_user()
+                return self.list_range(q)
+            if method == "GET" and path == "/api/reservations/mine":
+                return self.list_mine(self.require_user())
+            if method == "POST" and path == "/api/reservations":
+                return self.create(self.read_json(), self.require_user())
+            m = re.fullmatch(r"/api/reservations/([0-9a-f-]{36})", path)
+            if method == "DELETE" and m:
+                return self.cancel(m.group(1), self.require_user())
+
+            # ----- user accounts -----
+            if method == "POST" and path == "/api/setup":
+                return self.first_setup(self.read_json())
+            if method == "POST" and path == "/api/auth/register":
+                return self.register(self.read_json())
+            if method == "POST" and path == "/api/auth/login":
+                return self.user_login(self.read_json())
+            if method == "POST" and path == "/api/auth/logout":
+                return self.user_logout()
+            if method == "GET" and path == "/api/auth/me":
+                return self.send_json(200, {"user": user_public(self.require_user(allow_must_change=True))})
+            if method == "POST" and path == "/api/auth/password":
+                return self.change_password(self.read_json(), self.require_user(allow_must_change=True))
+
+            # ----- admin -----
+            if path.startswith("/api/admin/"):
+                self.admin = self.require_admin()
+                if method == "PUT" and path == "/api/admin/seats/bulk":
+                    return self.admin_bulk_seats(self.read_json())
+                m = re.fullmatch(r"/api/admin/seats/(T\d{3})", path)
+                if method == "PUT" and m:
+                    return self.admin_update_seat(m.group(1), self.read_json())
+                if method == "POST" and path == "/api/admin/orgs":
+                    return self.admin_save_org(None, self.read_json())
+                m = re.fullmatch(r"/api/admin/orgs/([0-9a-f]{12})", path)
+                if method == "PUT" and m:
+                    return self.admin_save_org(m.group(1), self.read_json())
+                if method == "DELETE" and m:
+                    return self.admin_delete_org(m.group(1))
+                if method == "PUT" and path == "/api/admin/settings":
+                    return self.admin_settings(self.read_json())
+                if method == "POST" and path == "/api/admin/closures":
+                    return self.admin_add_closure(self.read_json())
+                m = re.fullmatch(r"/api/admin/closures/(\d{4}-\d{2}-\d{2})", path)
+                if method == "DELETE" and m:
+                    return self.admin_del_closure(m.group(1))
+                if method == "GET" and path == "/api/admin/reservations":
+                    return self.admin_reservations(q)
+                m = re.fullmatch(r"/api/admin/reservations/([0-9a-f-]{36})", path)
+                if method == "DELETE" and m:
+                    return self.admin_cancel(m.group(1))
+                if method == "GET" and path == "/api/admin/export.csv":
+                    return self.admin_export(q)
+                if method == "GET" and path == "/api/admin/usage":
+                    return self.admin_usage(q)
+                if method == "GET" and path == "/api/admin/users":
+                    return self.admin_users()
+                if method == "POST" and path == "/api/admin/users":
+                    return self.admin_create_user(self.read_json())
+                m = re.fullmatch(r"/api/admin/users/([0-9a-f]{16})(/reset)?", path)
+                if m and method == "POST" and m.group(2):
+                    return self.admin_reset_password(m.group(1), self.read_json())
+                if m and method == "PUT" and not m.group(2):
+                    return self.admin_update_user(m.group(1), self.read_json())
+                if m and method == "DELETE" and not m.group(2):
+                    return self.admin_delete_user(m.group(1))
+            if path.startswith("/api/"):
+                raise ApiError(404, "Not found.")
+        except ApiError as e:
+            return self.send_json(e.status, {"error": e.message, **e.extra})
+        except Exception as e:  # pragma: no cover
+            print("ERROR", repr(e), flush=True)
+            return self.send_json(500, {"error": "Unexpected server error."})
+        return None  # fall through to static
+
+    # ---------- public endpoints ----------
+    def config(self):
+        # Signed-out visitors only get what the sign-in / sign-up / setup screens need.
+        try:
+            self.require_user()
+        except ApiError:
+            with db() as conn:
+                cfg = get_settings(conn)
+                needs_setup = not conn.execute("SELECT 1 FROM users WHERE is_admin=1 AND disabled=0").fetchone()
+                orgs = [{"name": o["name"], "color": o["color"]} for o in org_list(conn)]
+            return self.send_json(200, {
+                "public": True, "needs_setup": needs_setup, "organizations": orgs,
+                "settings": {"site_name": cfg["site_name"], "allow_self_registration": cfg["allow_self_registration"]}})
+        with db() as conn:
+            cfg = get_settings(conn)
+            seats = [seat_dict(r) for r in conn.execute("SELECT * FROM seats ORDER BY sort")]
+            orgs = org_list(conn)
+            needs_setup = not conn.execute("SELECT 1 FROM users WHERE is_admin=1 AND disabled=0").fetchone()
+            closures = [dict(r) for r in conn.execute(
+                "SELECT day, reason FROM closures WHERE day>=? ORDER BY day",
+                ((date.today() - timedelta(days=31)).isoformat(),))]
+        self.send_json(200, {
+            "settings": cfg, "open": to_hhmm(cfg["open_hour"] * 60),
+            "close": to_hhmm(cfg["close_hour"] * 60), "slot_minutes": cfg["slot_minutes"],
+            "max_days_ahead": cfg["max_days_ahead"], "today": date.today().isoformat(),
+            "seats": seats, "closures": closures, "organizations": orgs, "needs_setup": needs_setup})
+
+    def list_range(self, q):
+        start = parse_day(q.get("from") or q.get("date") or date.today().isoformat())
+        end = parse_day(q.get("to") or start.isoformat())
+        if end < start or (end - start).days > 62:
+            raise ApiError(400, "Invalid date range.")
+        with db() as conn:
+            rows = conn.execute(
+                "SELECT * FROM reservations WHERE day BETWEEN ? AND ? ORDER BY day, seat_id, start_min",
+                (start.isoformat(), end.isoformat())).fetchall()
+        self.send_json(200, {"from": start.isoformat(), "to": end.isoformat(),
+                             "reservations": [row_public(r) for r in rows]})
+
+    def list_mine(self, user):
+        with db() as conn:
+            rows = conn.execute(
+                "SELECT * FROM reservations WHERE user_id=? AND day>=? ORDER BY day, start_min",
+                (user["id"], date.today().isoformat())).fetchall()
+        self.send_json(200, {"reservations": [row_public(r, True) for r in rows]})
+
+    def create(self, payload, user):
+        with _db_lock, db() as conn:
+            b = validate_booking(conn, payload, user)
+            clash = conn.execute(
+                "SELECT start_min, end_min FROM reservations "
+                "WHERE seat_id=? AND day=? AND start_min<? AND end_min>?",
+                (b["seat_id"], b["day"], b["end_min"], b["start_min"])).fetchone()
+            if clash:
+                # Overlap only: back-to-back bookings (e.g. 09–12 then 12–17) are allowed.
+                cfg = get_settings(conn)
+                taken = conn.execute("SELECT start_min, end_min FROM reservations WHERE seat_id=? AND day=? "
+                                     "ORDER BY start_min", (b["seat_id"], b["day"])).fetchall()
+                gaps, cur = [], cfg["open_hour"] * 60
+                for t in taken:
+                    if t["start_min"] > cur:
+                        gaps.append(f"{to_hhmm(cur)}–{to_hhmm(t['start_min'])}")
+                    cur = max(cur, t["end_min"])
+                if cur < cfg["close_hour"] * 60:
+                    gaps.append(f"{to_hhmm(cur)}–{to_hhmm(cfg['close_hour'] * 60)}")
+                free = f" Still free that day: {', '.join(gaps)}." if gaps else " It's fully booked that day."
+                raise ApiError(409, f"{dn(b['seat_id'])} is already reserved "
+                               f"{to_hhmm(clash['start_min'])}–{to_hhmm(clash['end_min'])}.{free}")
+            dup = None if (get_settings(conn)["allow_multiple_per_person"] or b["elevated"]) else conn.execute(
+                "SELECT seat_id, start_min, end_min FROM reservations "
+                "WHERE user_id=? AND day=? AND start_min<? AND end_min>?",
+                (b["user_id"], b["day"], b["end_min"], b["start_min"])).fetchone()
+            if dup:
+                raise ApiError(409, f"You already have {dn(dup['seat_id'])} booked "
+                               f"{to_hhmm(dup['start_min'])}–{to_hhmm(dup['end_min'])} that day.")
+            rid = str(uuid.uuid4())
+            conn.execute(
+                "INSERT INTO reservations (id, seat_id, name, email, department, day, start_min, end_min, "
+                "notes, created_at, user_id, username) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                (rid, b["seat_id"], b["name"], "", b["department"], b["day"], b["start_min"], b["end_min"],
+                 b["notes"], datetime.now().isoformat(timespec="seconds"), b["user_id"], b["username"]))
+            if b["department"]:  # remember an organization only if the account has none yet
+                conn.execute("UPDATE users SET org=? WHERE id=? AND COALESCE(org,'')=''", (b["department"], b["user_id"]))
+            row = conn.execute("SELECT * FROM reservations WHERE id=?", (rid,)).fetchone()
+        self.send_json(201, {"reservation": row_public(row, True)})
+
+    def cancel(self, rid, user):
+        with _db_lock, db() as conn:
+            row = conn.execute("SELECT * FROM reservations WHERE id=?", (rid,)).fetchone()
+            if not row:
+                raise ApiError(404, "Reservation not found.")
+            if row["user_id"] != user["id"]:
+                raise ApiError(403, "Only the person who booked can cancel this reservation.")
+            conn.execute("DELETE FROM reservations WHERE id=?", (rid,))
+        self.send_json(200, {"cancelled": rid})
+
+    # ---------- user accounts ----------
+    def first_setup(self, p):
+        """Create the first administrator. Only allowed while no active admin exists."""
+        with _db_lock, db() as conn:
+            if conn.execute("SELECT 1 FROM users WHERE is_admin=1 AND disabled=0").fetchone():
+                raise ApiError(409, "Setup is already complete. Sign in instead.")
+            first, last = clean_name(p.get("first_name"), "first name"), clean_name(p.get("last_name"), "last name")
+            username = check_username(p.get("username"))
+            pw = str(p.get("password", ""))
+            check_new_password(pw)
+            row = conn.execute("SELECT id FROM users WHERE username=?", (username,)).fetchone()
+            if row:  # an existing user becomes the admin (e.g. all admins were removed outside the app)
+                uid = row["id"]
+                conn.execute("UPDATE users SET first_name=?, last_name=?, pw_hash=?, must_change=0, disabled=0, "
+                             "is_admin=1 WHERE id=?", (first, last, hash_password(pw), uid))
+            else:
+                uid = secrets.token_hex(8)
+                conn.execute("INSERT INTO users (id, username, first_name, last_name, org, pw_hash, must_change, "
+                             "disabled, created_at, is_admin) VALUES (?,?,?,?,?,?,0,0,?,1)",
+                             (uid, username, first, last, "", hash_password(pw),
+                              datetime.now().isoformat(timespec="seconds")))
+            tok = self._new_session(conn, uid)
+            u = conn.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
+        print(f"Administrator account '{username}' created.", flush=True)
+        self.send_json(201, {"token": tok, "user": user_public(u)})
+
+    def register(self, p):
+        with _db_lock, db() as conn:
+            if not get_settings(conn)["allow_self_registration"]:
+                raise ApiError(403, "Self-registration is turned off. Ask an administrator to create your account.")
+            first, last = clean_name(p.get("first_name"), "first name"), clean_name(p.get("last_name"), "last name")
+            username = check_username(p.get("username"))
+            pw = str(p.get("password", ""))
+            check_new_password(pw)
+            if conn.execute("SELECT 1 FROM users WHERE username=?", (username,)).fetchone():
+                raise ApiError(409, f"The username {username} is taken. Add a number, e.g. {username}2.")
+            uid = secrets.token_hex(8)
+            conn.execute("INSERT INTO users (id, username, first_name, last_name, org, pw_hash, must_change, disabled, "
+                         "created_at) VALUES (?,?,?,?,?,?,0,0,?)",
+                         (uid, username, first, last, str(p.get("org", "")).strip()[:80], hash_password(pw),
+                          datetime.now().isoformat(timespec="seconds")))
+            tok = self._new_session(conn, uid)
+            row = conn.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
+        self.send_json(201, {"token": tok, "user": user_public(row)})
+
+    def user_login(self, p):
+        username = str(p.get("username", "")).strip()
+        pw = str(p.get("password", ""))
+        key, now = username.lower(), time.time()
+        fails = _login_fails.get(key)
+        if fails and fails[1] > now:
+            raise ApiError(429, f"Too many attempts. Try again in {int((fails[1] - now) // 60) + 1} minute(s).")
+        time.sleep(0.25)
+        with _db_lock, db() as conn:
+            row = conn.execute("SELECT * FROM users WHERE username=?", (username,)).fetchone()
+            if not row or not check_password(pw, row["pw_hash"]):
+                cnt = (fails[0] if fails else 0) + 1
+                _login_fails[key] = [cnt, now + 300 if cnt >= 5 else 0]
+                raise ApiError(401, "Incorrect username or password.")
+            if row["disabled"]:
+                raise ApiError(403, "This account is disabled. Contact an administrator.")
+            _login_fails.pop(key, None)
+            tok = self._new_session(conn, row["id"])
+        self.send_json(200, {"token": tok, "user": user_public(row)})
+
+    def user_logout(self):
+        tok = self.headers.get("X-Session-Token", "")
+        with db() as conn:
+            conn.execute("DELETE FROM user_sessions WHERE token=?", (tok,))
+        self.send_json(200, {"ok": True})
+
+    def change_password(self, p, user):
+        new = str(p.get("new_password", ""))
+        if not user["must_change"] and not check_password(str(p.get("current_password", "")), user["pw_hash"]):
+            raise ApiError(400, "Your current password is incorrect.")
+        check_new_password(new)
+        if check_password(new, user["pw_hash"]):
+            raise ApiError(400, "Choose a password different from the current one.")
+        tok = self.headers.get("X-Session-Token", "")
+        with _db_lock, db() as conn:
+            conn.execute("UPDATE users SET pw_hash=?, must_change=0 WHERE id=?", (hash_password(new), user["id"]))
+            # sign out other devices
+            conn.execute("DELETE FROM user_sessions WHERE user_id=? AND token<>?", (user["id"], tok))
+            row = conn.execute("SELECT * FROM users WHERE id=?", (user["id"],)).fetchone()
+        self.send_json(200, {"user": user_public(row)})
+
+    # ---------- admin endpoints ----------
+    # ----- spaces (single + bulk share one code path) -----
+    @staticmethod
+    def _seat_changes(conn, ids, p):
+        """Validate requested changes; return list of (sid, new_values) and conflict count."""
+        if not ids:
+            raise ApiError(400, "Select at least one space.")
+        if "status" in p and p["status"] not in ("shared", "assigned", "out_of_service"):
+            raise ApiError(400, "Status must be shared, assigned or out_of_service.")
+        if "org_id" in p and p["org_id"]:
+            if not conn.execute("SELECT 1 FROM organizations WHERE id=?", (p["org_id"],)).fetchone():
+                raise ApiError(400, "Unknown organization.")
+        today = date.today().isoformat()
+        plan, conflicts = [], 0
+        for sid in ids:
+            row = conn.execute("SELECT * FROM seats WHERE id=?", (sid,)).fetchone()
+            if not row:
+                raise ApiError(404, f"Unknown space {dn(sid)}.")
+            status = p.get("status", row["status"])
+            assigned_to = str(p.get("assigned_to", row["assigned_to"] or "")).strip()[:80]
+            assigned_uid = row["assigned_user_id"]
+            if "assigned_user_id" in p:
+                assigned_uid = p["assigned_user_id"] or None
+                if assigned_uid:  # assigned to a user account: label follows their name
+                    u = conn.execute("SELECT first_name, last_name FROM users WHERE id=?", (assigned_uid,)).fetchone()
+                    if not u:
+                        raise ApiError(400, "That user no longer exists.")
+                    assigned_to = f"{u['first_name']} {u['last_name']}"
+                    if "status" not in p:
+                        status = "assigned"
+            note = str(p.get("note", row["note"] or "")).strip()[:200]
+            org_id = (p.get("org_id") or None) if "org_id" in p else row["org_id"]
+            # only insist on a person when this change sets or edits the assignment (not for org-only changes)
+            touching = any(k in p for k in ("status", "assigned_to", "assigned_user_id"))
+            if status == "assigned" and not assigned_to and touching:
+                raise ApiError(400, f"Choose who {dn(sid)} is assigned to.")
+            if status != "shared":  # non-shared spaces can't keep future bookings
+                conflicts += conn.execute(
+                    "SELECT COUNT(*) FROM reservations WHERE seat_id=? AND day>=?", (sid, today)).fetchone()[0]
+            keep = status == "assigned"
+            plan.append((sid, status, assigned_to if keep else "", note, org_id, assigned_uid if keep else None))
+        return plan, conflicts
+
+    @staticmethod
+    def _apply_seat_changes(conn, plan):
+        today, cancelled = date.today().isoformat(), 0
+        for sid, status, assigned_to, note, org_id, assigned_uid in plan:
+            if status != "shared":
+                cancelled += conn.execute(
+                    "DELETE FROM reservations WHERE seat_id=? AND day>=?", (sid, today)).rowcount
+            conn.execute("UPDATE seats SET status=?, assigned_to=?, note=?, org_id=?, assigned_user_id=? WHERE id=?",
+                         (status, assigned_to, note, org_id, assigned_uid, sid))
+        return cancelled
+
+    def admin_update_seat(self, sid, p):
+        with _db_lock, db() as conn:
+            plan, conflicts = self._seat_changes(conn, [sid], p)
+            if conflicts and not p.get("cancel_conflicts"):
+                raise ApiError(409, f"{dn(sid)} has {conflicts} upcoming reservation(s).", conflicts=conflicts)
+            cancelled = self._apply_seat_changes(conn, plan)
+            row = conn.execute("SELECT * FROM seats WHERE id=?", (sid,)).fetchone()
+        self.send_json(200, {"seat": seat_dict(row), "cancelled": cancelled})
+
+    def admin_bulk_seats(self, p):
+        ids = [str(i).upper() for i in p.get("ids", [])][:100]
+        changes = {k: p[k] for k in ("status", "assigned_to", "note", "org_id") if k in p}
+        if not changes:
+            raise ApiError(400, "Nothing to change.")
+        with _db_lock, db() as conn:
+            plan, conflicts = self._seat_changes(conn, ids, changes)
+            if conflicts and not p.get("cancel_conflicts"):
+                raise ApiError(409, f"The selected spaces have {conflicts} upcoming reservation(s).", conflicts=conflicts)
+            cancelled = self._apply_seat_changes(conn, plan)
+        self.send_json(200, {"updated": len(plan), "cancelled": cancelled})
+
+    # ----- organizations -----
+    def admin_save_org(self, oid, p):
+        name = str(p.get("name", "")).strip()[:40]
+        color = str(p.get("color", "#3f72c0")).strip()
+        if not name:
+            raise ApiError(400, "Enter an organization name.")
+        if not HEX_RE.match(color):
+            raise ApiError(400, "Pick a color.")
+        with _db_lock, db() as conn:
+            clash = conn.execute("SELECT name FROM organizations WHERE name=? COLLATE NOCASE AND id<>?",
+                                 (name, oid or "")).fetchone()
+            if clash:
+                raise ApiError(409, f"An organization named {clash['name']} already exists.")
+            if oid:
+                old = conn.execute("SELECT name FROM organizations WHERE id=?", (oid,)).fetchone()
+                if not old:
+                    raise ApiError(404, "Organization not found.")
+                conn.execute("UPDATE organizations SET name=?, color=? WHERE id=?", (name, color, oid))
+                # keep future bookings' organization label in step with a rename
+                conn.execute("UPDATE reservations SET department=? WHERE department=? COLLATE NOCASE AND day>=?",
+                             (name, old["name"], date.today().isoformat()))
+            else:
+                oid = uuid.uuid4().hex[:12]
+                n = conn.execute("SELECT COALESCE(MAX(sort),0)+1 FROM organizations").fetchone()[0]
+                conn.execute("INSERT INTO organizations VALUES (?,?,?,?)", (oid, name, color, n))
+            orgs = org_list(conn)
+        self.send_json(200, {"id": oid, "organizations": orgs})
+
+    def admin_delete_org(self, oid):
+        with _db_lock, db() as conn:
+            n = conn.execute("UPDATE seats SET org_id=NULL WHERE org_id=?", (oid,)).rowcount
+            if not conn.execute("DELETE FROM organizations WHERE id=?", (oid,)).rowcount:
+                raise ApiError(404, "Organization not found.")
+            for u in conn.execute("SELECT id, extra_orgs FROM users WHERE extra_orgs LIKE ?", (f'%"{oid}"%',)).fetchall():
+                conn.execute("UPDATE users SET extra_orgs=? WHERE id=?",
+                             (json.dumps([x for x in extra_org_ids(u) if x != oid]), u["id"]))
+            orgs = org_list(conn)
+        self.send_json(200, {"removed": oid, "unassigned_spaces": n, "organizations": orgs})
+
+    # ----- users -----
+    def admin_users(self):
+        today = date.today().isoformat()
+        with db() as conn:
+            rows = conn.execute(
+                "SELECT u.*, (SELECT COUNT(*) FROM reservations r WHERE r.user_id=u.id AND r.day>=?) AS upcoming "
+                "FROM users u ORDER BY u.username COLLATE NOCASE", (today,)).fetchall()
+        self.send_json(200, {"me": self.admin["id"],
+                             "users": [{**user_public(r), "disabled": bool(r["disabled"]), "upcoming": r["upcoming"],
+                                        "created_at": r["created_at"], "last_login": r["last_login"] or ""}
+                                       for r in rows]})
+
+    def admin_create_user(self, p):
+        first, last = clean_name(p.get("first_name"), "first name"), clean_name(p.get("last_name"), "last name")
+        username = check_username_admin(p.get("username"))
+        pw = str(p.get("password", "")).strip() or temp_password()
+        check_new_password(pw)
+        with _db_lock, db() as conn:
+            if conn.execute("SELECT 1 FROM users WHERE username=?", (username,)).fetchone():
+                raise ApiError(409, f"The username {username} is taken. Add a number, e.g. {username}2.")
+            uid = secrets.token_hex(8)
+            extra = clean_extra_orgs(conn, p.get("extra_orgs") or [])
+            conn.execute("INSERT INTO users (id, username, first_name, last_name, org, pw_hash, must_change, disabled, "
+                         "created_at, is_admin, can_book_any, extra_orgs) VALUES (?,?,?,?,?,?,1,0,?,?,?,?)",
+                         (uid, username, first, last, str(p.get("org", "")).strip()[:80], hash_password(pw),
+                          datetime.now().isoformat(timespec="seconds"),
+                          *ROLES.get(p.get("role") or ("admin" if p.get("is_admin") else "user"), (0, 0)), extra))
+        self.send_json(201, {"id": uid, "username": username, "temp_password": pw})
+
+    def admin_reset_password(self, uid, p):
+        pw = str(p.get("password", "")).strip() or temp_password()
+        check_new_password(pw)
+        with _db_lock, db() as conn:
+            row = conn.execute("SELECT username FROM users WHERE id=?", (uid,)).fetchone()
+            if not row:
+                raise ApiError(404, "User not found.")
+            conn.execute("UPDATE users SET pw_hash=?, must_change=1 WHERE id=?", (hash_password(pw), uid))
+            conn.execute("DELETE FROM user_sessions WHERE user_id=?", (uid,))
+        _login_fails.pop(row["username"].lower(), None)
+        self.send_json(200, {"username": row["username"], "temp_password": pw})
+
+    def admin_update_user(self, uid, p):
+        with _db_lock, db() as conn:
+            row = conn.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
+            if not row:
+                raise ApiError(404, "User not found.")
+            first = clean_name(p["first_name"], "first name") if "first_name" in p else row["first_name"]
+            last = clean_name(p["last_name"], "last name") if "last_name" in p else row["last_name"]
+            org = str(p.get("org", row["org"] or "")).strip()[:80]
+            disabled = int(bool(p.get("disabled", row["disabled"])))
+            extra = clean_extra_orgs(conn, p["extra_orgs"]) if "extra_orgs" in p else (row["extra_orgs"] or "[]")
+            is_admin, can_any = int(row["is_admin"]), int(row["can_book_any"])
+            if "role" in p:
+                if p["role"] not in ROLES:
+                    raise ApiError(400, "Role must be user, any_space or admin.")
+                is_admin, can_any = ROLES[p["role"]]
+            elif "is_admin" in p:
+                is_admin = int(bool(p["is_admin"]))
+            if uid == self.admin["id"] and (disabled or not is_admin):
+                raise ApiError(400, "You can't disable your own account or remove your own admin role.")
+            if row["is_admin"] and (disabled or not is_admin):
+                others = conn.execute("SELECT COUNT(*) FROM users WHERE is_admin=1 AND disabled=0 AND id<>?",
+                                      (uid,)).fetchone()[0]
+                if not others:
+                    raise ApiError(400, "There must always be at least one active administrator.")
+            conn.execute("UPDATE users SET first_name=?, last_name=?, org=?, disabled=?, is_admin=?, can_book_any=?, "
+                         "extra_orgs=? WHERE id=?", (first, last, org, disabled, is_admin, can_any, extra, uid))
+            # cubes assigned to this person show their current name
+            conn.execute("UPDATE seats SET assigned_to=? WHERE assigned_user_id=?", (f"{first} {last}", uid))
+            if disabled:
+                conn.execute("DELETE FROM user_sessions WHERE user_id=?", (uid,))
+        self.send_json(200, {"ok": True})
+
+    def admin_delete_user(self, uid):
+        today = date.today().isoformat()
+        with _db_lock, db() as conn:
+            row = conn.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
+            if not row:
+                raise ApiError(404, "User not found.")
+            if uid == self.admin["id"]:
+                raise ApiError(400, "You can't delete your own account.")
+            if row["is_admin"] and not conn.execute(
+                    "SELECT 1 FROM users WHERE is_admin=1 AND disabled=0 AND id<>?", (uid,)).fetchone():
+                raise ApiError(400, "There must always be at least one active administrator.")
+            cancelled = conn.execute("DELETE FROM reservations WHERE user_id=? AND day>=?", (uid, today)).rowcount
+            conn.execute("UPDATE seats SET assigned_user_id=NULL WHERE assigned_user_id=?", (uid,))  # keeps the name
+            conn.execute("DELETE FROM user_sessions WHERE user_id=?", (uid,))
+            conn.execute("DELETE FROM users WHERE id=?", (uid,))
+        self.send_json(200, {"deleted": uid, "cancelled": cancelled})
+
+    def admin_settings(self, p):
+        clean = {}
+        for k, v in p.items():
+            if k not in SETTING_RULES:
+                continue
+            typ, lo, hi = SETTING_RULES[k]
+            if typ is int:
+                try:
+                    v = int(v)
+                except (TypeError, ValueError):
+                    raise ApiError(400, f"{k} must be a number.")
+                if not lo <= v <= hi:
+                    raise ApiError(400, f"{k} must be between {lo} and {hi}.")
+            else:
+                v = str(v).strip()
+                if not lo <= len(v) <= hi:
+                    raise ApiError(400, f"{k} must be {lo}–{hi} characters.")
+            clean[k] = v
+        with _db_lock, db() as conn:
+            merged = {**get_settings(conn), **clean}
+            if merged["close_hour"] <= merged["open_hour"]:
+                raise ApiError(400, "Closing hour must be after opening hour.")
+            if merged["slot_minutes"] not in (15, 30, 60):
+                raise ApiError(400, "Time increment must be 15, 30 or 60 minutes.")
+            for k, v in clean.items():
+                conn.execute("INSERT OR REPLACE INTO settings VALUES (?,?)", (k, json.dumps(v)))
+            cfg = get_settings(conn)
+        self.send_json(200, {"settings": cfg})
+
+    def admin_add_closure(self, p):
+        d = parse_day(p.get("date", ""))
+        reason = str(p.get("reason", "")).strip()[:80]
+        with _db_lock, db() as conn:
+            n = conn.execute("SELECT COUNT(*) FROM reservations WHERE day=?", (d.isoformat(),)).fetchone()[0]
+            if n and not p.get("cancel_conflicts"):
+                raise ApiError(409, f"{n} reservation(s) exist on {d.isoformat()}.", conflicts=n)
+            cancelled = conn.execute("DELETE FROM reservations WHERE day=?", (d.isoformat(),)).rowcount
+            conn.execute("INSERT OR REPLACE INTO closures VALUES (?,?)", (d.isoformat(), reason))
+        self.send_json(201, {"closure": {"day": d.isoformat(), "reason": reason}, "cancelled": cancelled})
+
+    def admin_del_closure(self, day):
+        with _db_lock, db() as conn:
+            conn.execute("DELETE FROM closures WHERE day=?", (day,))
+        self.send_json(200, {"removed": day})
+
+    def _admin_query(self, q):
+        start = parse_day(q.get("from") or date.today().isoformat(), "from date")
+        end = parse_day(q.get("to") or (start + timedelta(days=30)).isoformat(), "to date")
+        if end < start:
+            raise ApiError(400, "The end date is before the start date.")
+        sql = "SELECT * FROM reservations WHERE day BETWEEN ? AND ?"
+        args = [start.isoformat(), end.isoformat()]
+        if q.get("seat"):
+            sql += " AND seat_id=?"
+            args.append(q["seat"].upper())
+        if q.get("q"):
+            sql += " AND (name LIKE ? OR email LIKE ? OR department LIKE ? OR username LIKE ?)"
+            like = f"%{q['q']}%"
+            args += [like, like, like, like]
+        sql += " ORDER BY day, start_min, seat_id LIMIT 5000"
+        with db() as conn:
+            return start, end, conn.execute(sql, args).fetchall()
+
+    def admin_reservations(self, q):
+        start, end, rows = self._admin_query(q)
+        self.send_json(200, {"from": start.isoformat(), "to": end.isoformat(),
+                             "reservations": [row_public(r, True) for r in rows]})
+
+    def admin_cancel(self, rid):
+        with _db_lock, db() as conn:
+            n = conn.execute("DELETE FROM reservations WHERE id=?", (rid,)).rowcount
+        if not n:
+            raise ApiError(404, "Reservation not found.")
+        self.send_json(200, {"cancelled": rid})
+
+    def admin_export(self, q):
+        start, end, rows = self._admin_query(q)
+        buf = io.StringIO()
+        w = csv.writer(buf)
+        w.writerow(["Date", "Space", "Start", "End", "Hours", "Name", "Username", "Organization", "Notes", "Booked at"])
+        for r in rows:
+            w.writerow([r["day"], dn(r["seat_id"]), to_hhmm(r["start_min"]), to_hhmm(r["end_min"]),
+                        round((r["end_min"] - r["start_min"]) / 60, 2), r["name"], r["username"] or r["email"] or "",
+                        r["department"] or "", r["notes"] or "", r["created_at"]])
+        body = buf.getvalue().encode("utf-8-sig")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/csv; charset=utf-8")
+        self._responded = True
+        self.send_header("Content-Disposition",
+                         f'attachment; filename="reservations_{start}_{end}.csv"')
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def admin_usage(self, q):
+        end = parse_day(q.get("to") or date.today().isoformat(), "to date")
+        start = parse_day(q.get("from") or (end - timedelta(days=29)).isoformat(), "from date")
+        if end < start or (end - start).days > 366:
+            raise ApiError(400, "Invalid date range.")
+        with db() as conn:
+            cfg = get_settings(conn)
+            closed = {r["day"] for r in conn.execute("SELECT day FROM closures")}
+            include_assigned = q.get("include_assigned") in ("1", "true", "yes")
+            statuses = ("shared", "assigned") if include_assigned else ("shared",)
+            seats = conn.execute(f"SELECT * FROM seats WHERE status IN ({','.join('?' * len(statuses))}) ORDER BY sort",
+                                 statuses).fetchall()
+            rows = conn.execute(
+                "SELECT seat_id, COUNT(*) n, SUM(end_min-start_min) mins, COUNT(DISTINCT COALESCE(user_id, email)) people "
+                "FROM reservations WHERE day BETWEEN ? AND ? GROUP BY seat_id",
+                (start.isoformat(), end.isoformat())).fetchall()
+            people = conn.execute(
+                "SELECT COUNT(DISTINCT COALESCE(user_id, email)) FROM reservations WHERE day BETWEEN ? AND ?",
+                (start.isoformat(), end.isoformat())).fetchone()[0]
+            by_dow = conn.execute(
+                "SELECT strftime('%w', day) dow, SUM(end_min-start_min) mins FROM reservations "
+                "WHERE day BETWEEN ? AND ? GROUP BY dow", (start.isoformat(), end.isoformat())).fetchall()
+        open_days = 0
+        d = start
+        while d <= end:
+            if (cfg["weekends_open"] or d.weekday() < 5) and d.isoformat() not in closed:
+                open_days += 1
+            d += timedelta(days=1)
+        day_mins = (cfg["close_hour"] - cfg["open_hour"]) * 60
+        cap = open_days * day_mins
+        stats = {r["seat_id"]: r for r in rows}
+        out = []
+        assigned_count = 0
+        for s in seats:
+            if s["status"] == "assigned":
+                # a dedicated space counts as fully used on every open day
+                assigned_count += 1
+                out.append({"seat_id": s["id"], "assigned": True, "assigned_to": s["assigned_to"] or "",
+                            "reservations": 0, "hours": round(cap / 60, 1), "people": 1 if s["assigned_to"] else 0,
+                            "utilization": 100.0 if cap else 0})
+                continue
+            r = stats.get(s["id"])
+            mins = (r["mins"] if r else 0) or 0
+            out.append({"seat_id": s["id"], "reservations": r["n"] if r else 0,
+                        "hours": round(mins / 60, 1), "people": r["people"] if r else 0,
+                        "utilization": round(100 * mins / cap, 1) if cap else 0})
+        shared_ids = {s["id"] for s in seats if s["status"] == "shared"}
+        total_mins = sum((r["mins"] or 0) for r in rows if r["seat_id"] in shared_ids)
+        dow_names = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+        self.send_json(200, {
+            "from": start.isoformat(), "to": end.isoformat(), "open_days": open_days,
+            "seats": out, "unique_people": people,
+            "total_reservations": sum(r["n"] for r in rows),
+            "total_hours": round(total_mins / 60, 1),
+            "overall_utilization": round(100 * (total_mins + assigned_count * cap) / (cap * len(seats)), 1) if cap and seats else 0,
+            "assigned_spaces": assigned_count, "include_assigned": include_assigned,
+            "by_weekday": [{"day": dow_names[int(r["dow"])], "hours": round((r["mins"] or 0) / 60, 1)} for r in by_dow],
+        })
+
+    # ---------- verbs ----------
+    def do_GET(self):
+        if self.route("GET") is None and not self.path.startswith("/api/"):
+            if urlparse(self.path).path in ("", "/"):
+                self.path = "/index.html"
+            super().do_GET()
+
+    def _api_verb(self, verb):
+        self._responded = False
+        self.route(verb)
+        if not self._responded:  # only answer 404 if no handler replied
+            self.send_json(404, {"error": "Not found."})
+
+    def do_POST(self):
+        self._api_verb("POST")
+
+    def do_PUT(self):
+        self._api_verb("PUT")
+
+    def do_DELETE(self):
+        self._api_verb("DELETE")
+
+    def end_headers(self):
+        self.send_header("X-Content-Type-Options", "nosniff")
+        if not self.path.startswith("/api/"):
+            self.send_header("Cache-Control", "no-cache")
+        super().end_headers()
+
+
+class Server(ThreadingHTTPServer):
+    """One thread per request. A larger connection backlog (default is only 5) so a burst of
+    people loading the page or booking at the same moment queue up instead of being refused."""
+    request_queue_size = 256
+    daemon_threads = True
+
+
+if __name__ == "__main__":
+    init_db()
+    with db() as conn:
+        if not conn.execute("SELECT 1 FROM users WHERE is_admin=1 AND disabled=0").fetchone():
+            print("FIRST START: open the app in a browser to create the administrator account.", flush=True)
+    print(f"Cubicle Hotel listening on :{PORT}  (db: {DB_PATH})", flush=True)
+    Server(("0.0.0.0", PORT), Handler).serve_forever()

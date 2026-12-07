@@ -1,0 +1,1513 @@
+/* Cubicle Hotel – front end (vanilla JS, no build step) */
+(() => {
+  "use strict";
+  const NS = "http://www.w3.org/2000/svg";
+  const $ = (id) => document.getElementById(id);
+
+  // ------------------------------------------------------------------
+  // Floor plan geometry (redrawn from the CAD screenshot, squared up)
+  // Rows (y): two cross corridors split the left wing into three blocks.
+  // ------------------------------------------------------------------
+  const COLS = [60, 210, 360];
+  const CW = 150;
+  const ROW = { r1: 50, c1: 180, r2: 230, r3: 360, c2: 490, r4: 540 };
+  const PLAN_H = 760;
+  const cell = (id, col, y, h, desk = "top") => ({ id, x: COLS[col], y, w: CW, h, kind: "ws", desk });
+
+  const PLAN_SPACES = [
+    // desk: which wall the work surface is on (matches the CAD drawing)
+    cell("T027", 0, ROW.r1, 130, "top"), cell("T026", 1, ROW.r1, 130, "top"), cell("T025", 2, ROW.r1, 130, "top"),
+    // ── corridor ──
+    cell("T028", 0, ROW.r2, 130, "bottom"), cell("T029", 1, ROW.r2, 130, "bottom"), cell("T030", 2, ROW.r2, 130, "bottom"),
+    cell("T033", 0, ROW.r3, 130, "top"), cell("T032", 1, ROW.r3, 130, "top"), cell("T031", 2, ROW.r3, 130, "top"),
+    // ── corridor ──
+    cell("T034", 0, ROW.r4, 130, "bottom"), cell("T035", 1, ROW.r4, 130, "bottom"), cell("T036", 2, ROW.r4, 130, "bottom"),
+    { id: "T049", x: 712, y: 345, w: CW, h: 130, kind: "office", desk: "top", ret: "left" },
+    { id: "T050", x: 1135 - 20 - CW, y: 345, w: CW, h: 130, kind: "office", desk: "top", ret: "right" },
+  ];
+
+  // ------------------------------------------------------------------
+  // State
+  // ------------------------------------------------------------------
+  const state = {
+    cfg: null, seats: {}, bookable: new Set(), closures: {},
+    date: null, winStart: null, winEnd: null,
+    reservations: [], selected: null, view: "book",
+    rosterDays: 5, rangeRes: [],
+    token: null, user: null, adminSec: "spaces", upcomingBySeat: {}, sel: new Set(), users: [],
+    orgs: [], orgById: {}, orgFilter: "",
+  };
+
+  // ------------------------------------------------------------------
+  // Utilities
+  // ------------------------------------------------------------------
+  const toMin = (t) => { const [h, m] = t.split(":").map(Number); return h * 60 + m; };
+  const toHHMM = (m) => `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+  const fmt12 = (t) => { let [h, m] = t.split(":").map(Number); if (h === 24) return "12:00 AM"; const ap = h >= 12 ? "PM" : "AM"; h = h % 12 || 12; return `${h}:${String(m).padStart(2, "0")} ${ap}`; };
+  const fmtHour = (t) => fmt12(t).replace(":00", "");
+  const fmtDate = (iso, opts = { weekday: "long", month: "long", day: "numeric" }) =>
+    new Date(iso + "T12:00:00").toLocaleDateString(undefined, opts);
+  const dow = (iso) => new Date(iso + "T12:00:00").getDay();
+  const addDays = (iso, n) => { const d = new Date(iso + "T12:00:00"); d.setDate(d.getDate() + n); return d.toISOString().slice(0, 10); };
+  // cubicle numbers are shown without the leading "T" (T027 -> 027); IDs stay the same internally
+  const dn = (id) => String(id || "").replace(/^T/, "");
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const store = {
+    get(k, s = localStorage) { try { return s.getItem(k); } catch { return null; } },
+    set(k, v, s = localStorage) { try { v == null ? s.removeItem(k) : s.setItem(k, v); } catch { /* ignore */ } },
+  };
+  const S = () => state.cfg.settings;
+  function closedReason(iso) {
+    if (state.closures[iso] !== undefined) return state.closures[iso] || "Office closed";
+    if (!S().weekends_open && (dow(iso) === 0 || dow(iso) === 6)) return "Closed on weekends";
+    return null;
+  }
+  function el(tag, attrs = {}, parent) {
+    const n = document.createElementNS(NS, tag);
+    for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
+    if (parent) parent.appendChild(n);
+    return n;
+  }
+  class HttpError extends Error { constructor(msg, status, data) { super(msg); this.status = status; this.data = data; } }
+  async function api(path, opts = {}) {
+    const headers = { "Content-Type": "application/json" };
+    if (state.token) headers["X-Session-Token"] = state.token;
+    const res = await fetch(path, { ...opts, headers });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      if (res.status === 401 && data.signin && state.started) { store.set("ch_token", null); location.reload(); }
+      if (res.status === 403 && data.must_change) openPwModal(true);
+      throw new HttpError(data.error || `Request failed (${res.status})`, res.status, data);
+    }
+    return data;
+  }
+  let toastTimer;
+  function toast(msg, ok = true) {
+    const t = $("toast"); t.textContent = msg; t.className = "toast" + (ok ? " ok" : ""); t.hidden = false;
+    clearTimeout(toastTimer); toastTimer = setTimeout(() => (t.hidden = true), 3400);
+  }
+  function confirmBox(title, body, yes = "Confirm", no = "Keep") {
+    return new Promise((resolve) => {
+      $("modalTitle").textContent = title; $("modalBody").textContent = body;
+      $("modalYes").textContent = yes; $("modalNo").textContent = no;
+      $("modal").hidden = false;
+      const done = (v) => { $("modal").hidden = true; $("modalYes").onclick = $("modalNo").onclick = null; resolve(v); };
+      $("modalYes").onclick = () => done(true);
+      $("modalNo").onclick = () => done(false);
+    });
+  }
+
+  // ------------------------------------------------------------------
+  // Draw floor plan (reused for main plan and admin mini plan)
+  // ------------------------------------------------------------------
+  function drawPlan(svg, P) {
+    svg.innerHTML = "";
+    svg.setAttribute("viewBox", `34 34 1112 ${PLAN_H - 28}`);
+    const defs = el("defs", {}, svg);
+    const g = el("linearGradient", { id: P + "fade", x1: 0, y1: 0, x2: 0, y2: 1 }, defs);
+    el("stop", { offset: 0, "stop-color": "#fff", "stop-opacity": 0 }, g);
+    el("stop", { offset: 1, "stop-color": "#fff", "stop-opacity": 1 }, g);
+    const hatch = el("pattern", { id: P + "hatch", width: 8, height: 8, patternUnits: "userSpaceOnUse", patternTransform: "rotate(45)" }, defs);
+    el("line", { x1: 0, y1: 0, x2: 0, y2: 8, stroke: "#dde2e9", "stroke-width": 3 }, hatch);
+    const oos = el("pattern", { id: P + "oos", width: 10, height: 10, patternUnits: "userSpaceOnUse", patternTransform: "rotate(45)" }, defs);
+    el("rect", { width: 10, height: 10, fill: "#f3f5f8" }, oos);
+    el("line", { x1: 0, y1: 0, x2: 0, y2: 10, stroke: "#d3d9e1", "stroke-width": 4 }, oos);
+
+    const room = (x, y, w, h, id, sub, furnish, lx, ly, fill) => {
+      const gr = el("g", {}, svg);
+      el("rect", { class: "p-room", x, y, width: w, height: h, ...(fill ? { fill } : {}) }, gr);
+      if (furnish) furnish(gr);
+      lbl(lx ?? x + w / 2, ly ?? y + h / 2, id, sub, gr);
+    };
+    const lbl = (x, y, id, sub, parent = svg) => {
+      if (id) { const t = el("text", { class: "p-room-label", x, y, "text-anchor": "middle" }, parent); t.textContent = id; }
+      if (sub) { const t = el("text", { class: "p-room-sub", x, y: id ? y + 15 : y, "text-anchor": "middle" }, parent); t.textContent = sub; }
+    };
+
+    // Shell
+    el("rect", { class: "p-building", x: 40, y: 40, width: 1100, height: PLAN_H - 40, style: "stroke:none" }, svg); // floor fill; wall drawn last
+
+    // Corridors: main N–S spine + two E–W cross corridors in the left wing
+    el("rect", { class: "p-corridor", x: 520, y: 43, width: 90, height: PLAN_H - 46 }, svg);
+    for (const cy of [ROW.c1, ROW.c2]) {
+      el("rect", { class: "p-corridor", x: 43, y: cy, width: 477, height: 50 }, svg);
+      const t = el("text", { class: "p-corr-label", x: 285, y: cy + 30, "text-anchor": "middle" }, svg); t.textContent = "CORRIDOR";
+    }
+    const cv = el("text", { class: "p-corr-label", x: 565, y: 640, "text-anchor": "middle", transform: "rotate(-90 565 640)" }, svg);
+    cv.textContent = "CORRIDOR";
+
+    // Right wing support rooms
+    room(620, 50, 230, 160, "T214", "Restroom");
+    // Elevator lobby spans the full width to the east wall (no stair)
+    room(850, 50, 285, 160, "ELEV-01", "Elevator lobby", (gr) => {
+      el("rect", { class: "p-fixture", x: 942, y: 66, width: 100, height: 70 }, gr);
+      el("path", { class: "p-fixture", d: "M942 66 L1042 136 M1042 66 L942 136" }, gr);
+    }, 992, 170);
+
+    el("rect", { class: "p-room", x: 620, y: 210, width: 515, height: 270, fill: "#fbfcfd" }, svg);
+    lbl(880, 250, "T201", "Open collaboration");
+
+    room(620, 340, 72, 140, "T225", "Storage", null, 656, 415, `url(#${P}hatch)`);
+
+    room(620, 480, 300, PLAN_H - 480, "T215", "Break room", (gr) => {
+      el("rect", { class: "p-fixture-fill", x: 850, y: 498, width: 54, height: 204, rx: 3 }, gr);
+      for (let i = 0; i < 4; i++) el("rect", { class: "p-fixture", x: 856, y: 506 + i * 48, width: 42, height: 40, rx: 3 }, gr);
+      for (const [cx, cy] of [[690, 540], [780, 620], [690, 700]]) {
+        el("circle", { class: "p-fixture-fill", cx, cy, r: 22 }, gr);
+        for (const a of [0, 90, 180, 270]) {
+          const r = (a * Math.PI) / 180;
+          el("circle", { class: "p-fixture", cx: cx + Math.cos(r) * 34, cy: cy + Math.sin(r) * 34, r: 8 }, gr);
+        }
+      }
+    }, 780, 728);
+    el("rect", { class: "p-room", x: 920, y: 480, width: 215, height: PLAN_H - 480, fill: "#fbfcfd" }, svg);
+
+    const layer = el("g", { class: "seatLayer" }, svg);
+    for (const s of PLAN_SPACES) drawSpace(layer, s);
+
+
+    // exterior wall on top of everything so rooms never cover it
+    el("rect", { class: "p-building", x: 40, y: 40, width: 1100, height: PLAN_H - 40, style: "fill:none;pointer-events:none" }, svg);
+    const na = el("g", { transform: "translate(1105 245)" }, svg);
+    el("circle", { r: 16, fill: "#fff", stroke: "#c3cad5" }, na);
+    el("path", { d: "M0 -11 L6 6 L0 2 L-6 6 Z", fill: "#1f3a5f" }, na);
+    const nt = el("text", { y: 30, "text-anchor": "middle", "font-size": 10, fill: "#7a8596", "font-weight": 700 }, na); nt.textContent = "N";
+    svg.dataset.prefix = P;
+  }
+
+  function drawSpace(layer, s) {
+    const g = el("g", { class: s.id ? "seat na" : "seat ctx", ...(s.id ? { "data-id": s.id } : {}) }, layer);
+    const { x, y, w, h } = s;
+    el("rect", { class: "cell", x: x + 2, y: y + 2, width: w - 4, height: h - 4, rx: 7 }, g);
+    el("rect", { class: "ring", x: x + 7, y: y + 7, width: w - 14, height: h - 14, rx: 5 }, g); // selection ring, above the fill
+    // One desk style for every space: work surface on the top/bottom wall,
+    // 64-unit return on the left/right side, monitor bar, chair facing the desk.
+    const desk = s.desk || "top", ret = s.ret || "right";
+    const rx = ret === "right" ? x + w - 28 : x + 12;
+    const cx = x + w / 2 + (ret === "right" ? -6 : 6);
+    if (desk === "bottom") {
+      el("rect", { class: "desk", x: x + 12, y: y + h - 28, width: w - 24, height: 16, rx: 2 }, g);
+      el("rect", { class: "desk", x: rx, y: y + h - 76, width: 16, height: 64, rx: 2 }, g);
+      el("rect", { class: "desk", x: x + w / 2 - 18, y: y + h - 19, width: 36, height: 4, rx: 1 }, g);
+      chair(g, cx, y + h - 44, true);
+    } else {
+      el("rect", { class: "desk", x: x + 12, y: y + 12, width: w - 24, height: 16, rx: 2 }, g);
+      el("rect", { class: "desk", x: rx, y: y + 12, width: 16, height: 64, rx: 2 }, g);
+      el("rect", { class: "desk", x: x + w / 2 - 18, y: y + 15, width: 36, height: 4, rx: 1 }, g);
+      chair(g, cx, y + 44);
+    }
+    if (!s.id) return;
+    // labels sit on the open side; they move up a little when an organization badge is shown
+    const ty = desk === "bottom" ? y + 30 : y + h - 30;
+    const tyB = desk === "bottom" ? y + 28 : y + h - 44;
+    g.dataset.ty = ty; g.dataset.tyb = tyB; g.dataset.cx = cx; g.dataset.maxw = w - 28;
+    const t1 = el("text", { class: "sid", x: cx, y: ty, "text-anchor": "middle" }, g); t1.textContent = dn(s.id);
+    el("text", { class: "stype", x: cx, y: ty + 13, "text-anchor": "middle" }, g);
+    // organization badge (pill) under the label
+    const b = el("g", { class: "org-badge", style: "display:none" }, g);
+    el("rect", { y: tyB + 19, height: 15, rx: 7.5 }, b);
+    el("text", { x: cx, y: tyB + 30, "text-anchor": "middle" }, b);
+  }
+  // chair facing the desk: backrest away from the work surface
+  function chair(g, cx, cy, facingDown = false) {
+    el("rect", { class: "chair", x: cx - 11, y: cy - 10, width: 22, height: 20, rx: 6 }, g);
+    el("rect", { class: "chair", x: cx - 13, y: facingDown ? cy - 15 : cy + 10, width: 26, height: 5, rx: 2.5 }, g);
+  }
+  const trunc = (s, n) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
+
+  // ------------------------------------------------------------------
+  // Availability rendering
+  // ------------------------------------------------------------------
+  const seatBookings = (id, list = state.reservations) => list.filter((r) => r.seat_id === id);
+
+  // free gaps [startMin, endMin] for a seat on the viewed day (back-to-back bookings allowed)
+  function freeGaps(id) {
+    const open = toMin(state.cfg.open), close = toMin(state.cfg.close), out = [];
+    let cur = open;
+    for (const r of seatBookings(id).slice().sort((a, b) => toMin(a.start) - toMin(b.start))) {
+      if (toMin(r.start) > cur) out.push([cur, toMin(r.start)]);
+      cur = Math.max(cur, toMin(r.end));
+    }
+    if (cur < close) out.push([cur, close]);
+    return out;
+  }
+  // best default for the form: free time inside the toolbar window, else the first free gap
+  function suggestSlot(id) {
+    const ws = toMin(state.winStart), we = toMin(state.winEnd), gaps = freeGaps(id);
+    for (const [a, b] of gaps) { const s = Math.max(a, ws), e = Math.min(b, we); if (e > s) return [s, e]; }
+    return gaps[0] || null;
+  }
+
+  function seatStatus(id) { return rangeStatus(id, toMin(state.winStart), toMin(state.winEnd)); }
+  // free / partial / booked for a time range on the viewed day
+  function rangeStatus(id, ws, we) {
+    const segs = seatBookings(id).map((r) => [Math.max(ws, toMin(r.start)), Math.min(we, toMin(r.end))]).filter(([a, b]) => b > a);
+    if (!segs.length) return "free";
+    return segs.reduce((acc, [a, b]) => acc + (b - a), 0) >= we - ws ? "booked" : "partial";
+  }
+
+  // show/hide the organization badge and shift the labels to make room
+  function paintOrg(g, seat) {
+    const badge = g.querySelector(".org-badge");
+    if (!badge) return;
+    const org = state.orgById[seat?.org_id];
+    const ty = +(org ? g.dataset.tyb : g.dataset.ty);
+    g.querySelector(".sid").setAttribute("y", ty);
+    g.querySelector(".stype").setAttribute("y", ty + 13);
+    badge.style.display = org ? "" : "none";
+    if (!org) return;
+    const maxw = +g.dataset.maxw, maxChars = Math.floor((maxw - 16) / 6.2);
+    const label = org.name.length > maxChars ? org.name.slice(0, maxChars - 1) + "…" : org.name;
+    const bw = Math.min(maxw, Math.round(label.length * 6.2 + 18));
+    const rect = badge.querySelector("rect"), txt = badge.querySelector("text");
+    rect.setAttribute("x", +g.dataset.cx - bw / 2); rect.setAttribute("width", bw);
+    rect.style.fill = org.color;
+    txt.textContent = label;
+    txt.style.fill = readableOn(org.color);
+  }
+  // white text on dark colours, dark text on light ones (e.g. yellow)
+  function readableOn(hex) {
+    const n = parseInt(hex.slice(1), 16), r = n >> 16, gr = (n >> 8) & 255, b = n & 255;
+    return (0.299 * r + 0.587 * gr + 0.114 * b) > 170 ? "#1b2430" : "#ffffff";
+  }
+  function paintStatic(g, seat, s) {
+    const stype = g.querySelector(".stype");
+    const P = g.ownerSVGElement.dataset.prefix;
+    const cellRect = g.querySelector(".cell");
+    cellRect.style.fill = "";
+    if (seat.status === "assigned") {
+      g.setAttribute("class", "seat assigned"); stype.textContent = trunc(seat.assigned_to || "Assigned", 18);
+    } else {
+      g.setAttribute("class", "seat oos"); stype.textContent = "Out of service";
+      cellRect.style.fill = `url(#${P}oos)`;
+    }
+  }
+
+  function renderPlan() {
+    const open = toMin(state.cfg.open), close = toMin(state.cfg.close), span = close - open;
+    const closed = closedReason(state.date);
+    $("closedBanner").hidden = !closed;
+    $("closedBanner").textContent = closed ? `${closed}. Pick another day to reserve.` : "";
+    let free = 0, partial = 0, booked = 0;
+
+    for (const s of PLAN_SPACES) {
+      if (!s.id) continue;
+      const g = $("plan").querySelector(`.seat[data-id="${s.id}"]`);
+      const seat = state.seats[s.id] || { status: "assigned", assigned_to: "" };
+      paintOrg(g, seat);
+      const dim = state.orgFilter && (state.orgFilter === "__none" ? !!seat.org_id : seat.org_id !== state.orgFilter);
+      queueMicrotask(() => g.classList.toggle("dim", !!dim));
+      if (seat.status !== "shared") { paintStatic(g, seat, s); g.removeAttribute("tabindex"); continue; }
+      g.querySelector(".cell").style.fill = "";
+      const st = closed ? "na" : seatStatus(s.id);
+      if (st === "free") free++; else if (st === "partial") partial++; else if (st === "booked") booked++;
+      g.setAttribute("class", `seat ${st}${state.selected === s.id ? " selected" : ""}`);
+      g.setAttribute("tabindex", "0"); g.setAttribute("role", "button");
+      g.setAttribute("aria-label", `${dn(s.id)}, ${st}`);
+      g.querySelector(".stype").textContent = closed ? "Closed" : "Workstation";
+    }
+    $("stats").innerHTML = closed
+      ? `<div class="stat"><b>—</b><span>Closed</span></div>`
+      : `<div class="stat"><b>${free}</b><span>Available</span></div>
+         <div class="stat"><b>${partial}</b><span>Partly booked</span></div>
+         <div class="stat"><b>${booked}</b><span>Booked</span></div>
+         <div class="stat"><b>${state.reservations.length}</b><span>Reservations</span></div>`;
+    $("planSubtitle").textContent = `${fmtDate(state.date)} · showing ${fmt12(state.winStart)}–${fmt12(state.winEnd)} · ${state.bookable.size} reservable spaces`;
+  }
+
+  function renderSide() {
+    if (state.selected && !state.bookable.has(state.selected)) state.selected = null;
+    const id = state.selected;
+    $("sideEmpty").hidden = !!id; $("sideDetail").hidden = !id;
+    if (!id) return;
+    const seat = state.seats[id];
+    $("sdId").textContent = dn(id);
+    $("sdType").textContent = seat.label;
+    const closed = closedReason(state.date);
+    $("sdFeatures").innerHTML = seat.features.map((f) => `<li>${esc(f)}</li>`).join("") + (seat.note ? `<li>${esc(seat.note)}</li>` : "");
+    $("sdDate").textContent = fmtDate(state.date, { weekday: "short", month: "short", day: "numeric" });
+
+    const open = toMin(state.cfg.open), close = toMin(state.cfg.close), span = close - open;
+    const tl = $("sdTimeline");
+    tl.style.setProperty("--hours", span / 60);
+    const list = seatBookings(id);
+    tl.innerHTML = `<div class="prop" id="sdProp"></div>` +
+      list.map((r) => {
+        const a = (toMin(r.start) - open) / span * 100, b = (toMin(r.end) - open) / span * 100;
+        return `<div class="blk" style="left:${a}%;width:${b - a}%" title="${esc(r.name)} ${r.start}–${r.end}"></div>`;
+      }).join("");
+    let ticks = tl.nextElementSibling;
+    if (!ticks || !ticks.classList.contains("tl-ticks")) { ticks = document.createElement("div"); ticks.className = "tl-ticks"; tl.after(ticks); }
+    const step = span > 720 ? 180 : 120, labels = [];
+    for (let m = open; m <= close; m += step) labels.push(`<span>${fmtHour(toHHMM(m))}</span>`);
+    ticks.innerHTML = labels.join("");
+    $("sdBookings").innerHTML = closed
+      ? `<li class="empty">${esc(closed)}.</li>`
+      : list.length
+        ? list.map((r) => `<li><span>${esc(r.name)}${r.department ? ` <span class="muted">· ${esc(r.department)}</span>` : ""}</span><span class="time">${fmt12(r.start)} – ${fmt12(r.end)}</span></li>`).join("")
+        : `<li class="empty">No reservations yet for this day.</li>`;
+    const gaps = closed ? [] : freeGaps(id);
+    $("sdFree").innerHTML = closed ? "" : gaps.length
+      ? `<span class="free-lbl">Free:</span>` + gaps.map(([a, b]) => `<button type="button" class="free-chip" data-s="${toHHMM(a)}" data-e="${toHHMM(b)}">${fmt12(toHHMM(a))} – ${fmt12(toHHMM(b))}</button>`).join("")
+      : `<span class="free-lbl">Fully booked this day.</span>`;
+    $("submitBtn").disabled = !!closed || !gaps.length;
+    renderProposal();
+  }
+
+  // Proposed booking (form From/To) drawn on the side-panel timeline, coloured by status
+  function renderProposal() {
+    const id = state.selected, prop = $("sdProp");
+    if (!id || !prop) return;
+    const closed = closedReason(state.date);
+    const s = toMin($("fStart").value), e = toMin($("fEnd").value);
+    const open = toMin(state.cfg.open), span = toMin(state.cfg.close) - open;
+    const st = closed ? "closed" : e > s ? rangeStatus(id, s, e) : "invalid";
+    const pill = $("sdStatus");
+    pill.className = "pill " + (st === "invalid" ? "closed" : st);
+    pill.textContent = { free: "Available", partial: "Partly booked", booked: "Booked", closed: "Closed", invalid: "Check times" }[st];
+    pill.title = st === "closed" || st === "invalid" ? "" : `For ${fmt12(toHHMM(s))} – ${fmt12(toHHMM(e))}`;
+    if (closed || e <= s) { prop.hidden = true; return; }
+    prop.hidden = false;
+    prop.className = "prop " + st;
+    prop.style.left = ((s - open) / span * 100) + "%";
+    prop.style.width = ((e - s) / span * 100) + "%";
+    prop.title = `Your selection: ${fmt12(toHHMM(s))} – ${fmt12(toHHMM(e))}`;
+  }
+
+  // ------------------------------------------------------------------
+  // Roster: single-day timeline or multi-day matrix
+  // ------------------------------------------------------------------
+  function rosterDates() {
+    const out = []; let d = state.date, guard = 0;
+    while (out.length < state.rosterDays && guard++ < 62) {
+      const wk = dow(d) === 0 || dow(d) === 6;
+      if (S().weekends_open || !wk) out.push(d);
+      d = addDays(d, 1);
+    }
+    return out;
+  }
+
+  // ---- shared helpers for both roster views ----
+  const rosterIds = () => PLAN_SPACES.filter((p) => p.id).map((p) => p.id).sort((a, b) => dn(a).localeCompare(dn(b), undefined, { numeric: true }));
+  const initials = (name) => name.split(/\s+/).filter(Boolean).map((w) => w[0]).join("").slice(0, 3).toUpperCase();
+  // free / partial / booked for one seat on one day, judged inside the toolbar's time window
+  function dayStatus(list) {
+    const ws = toMin(state.winStart), we = toMin(state.winEnd);
+    const segs = list.map((r) => [Math.max(ws, toMin(r.start)), Math.min(we, toMin(r.end))]).filter(([a, b]) => b > a);
+    if (!segs.length) return list.length ? "partial" : "free";   // booked only outside the window still counts as partly booked
+    return segs.reduce((n, [a, b]) => n + (b - a), 0) >= we - ws ? "booked" : "partial";
+  }
+  // organization filter (toolbar or legend): rows of other organizations are faded
+  const orgDim = (id) => {
+    const f = state.orgFilter, oid = state.seats[id]?.org_id;
+    return !!f && (f === "__none" ? !!oid : oid !== f);
+  };
+  function rowHead(id, cls = "rowh") {
+    const seat = state.seats[id] || {}, org = state.orgById[seat.org_id];
+    const sub = seat.status === "assigned" ? "Assigned" : seat.status === "out_of_service" ? "Out of service" : org ? esc(org.name) : "Workstation";
+    return `<td class="${cls} st-${seat.status}">${org ? `<i class="org-dot" style="background:${org.color}"></i>` : ""}${dn(id)}<small>${sub}</small></td>`;
+  }
+  // a booking bar: full name, shortened to username / initials after layout if it doesn't fit
+  function barHtml(r, open, span, st) {
+    const a = (toMin(r.start) - open) / span * 100, b = (toMin(r.end) - open) / span * 100;
+    return `<i class="rbar ${st}" style="left:${a}%;width:${Math.max(b - a, 1.5)}%" data-full="${esc(r.name)}" data-user="${esc(r.username || "")}" data-init="${esc(initials(r.name))}" title="${esc(r.name)}${r.username ? ` (${esc(r.username)})` : ""} · ${fmt12(r.start)}–${fmt12(r.end)}"><span>${esc(r.name)}</span></i>`;
+  }
+  function fitBarLabels(root) {
+    root.querySelectorAll(".mlabel.fit").forEach((sp) => {
+      for (const label of [sp.dataset.full, sp.dataset.init].filter(Boolean).concat("")) {
+        sp.textContent = label;
+        if (!label || sp.scrollWidth <= sp.clientWidth) break;
+      }
+    });
+    root.querySelectorAll(".rbar").forEach((bar) => {
+      const sp = bar.firstElementChild;
+      const options = [bar.dataset.full, bar.dataset.user, bar.dataset.init].filter(Boolean).concat("");
+      for (const label of options) {
+        sp.textContent = label;
+        if (!label || sp.scrollWidth <= bar.clientWidth - 6) break;
+      }
+    });
+  }
+
+  async function renderRoster() {
+    document.querySelectorAll("#rosterRange button").forEach((b) => b.classList.toggle("on", +b.dataset.days === state.rosterDays));
+    if (state.rosterDays === 1) return renderDayRoster();
+    const days = rosterDates();
+    const { reservations } = await api(`/api/reservations?from=${days[0]}&to=${days[days.length - 1]}`);
+    state.rangeRes = reservations;
+    const open = toMin(state.cfg.open), span = toMin(state.cfg.close) - open;
+    $("rosterSubtitle").textContent = `${fmtDate(days[0], { month: "short", day: "numeric" })} – ${fmtDate(days[days.length - 1], { month: "short", day: "numeric", year: "numeric" })} · ${reservations.length} reservation${reservations.length === 1 ? "" : "s"} · colours use ${fmt12(state.winStart)}–${fmt12(state.winEnd)} · click a cell to book`;
+    let html = `<table><thead><tr><th></th>`;
+    for (const d of days) {
+      const c = closedReason(d);
+      html += `<th class="${d === state.cfg.today ? "today" : ""} ${c ? "closed" : ""}" title="${esc(c || "")}"><button data-goto="${d}">${fmtDate(d, { weekday: "short" })}<br>${fmtDate(d, { month: "numeric", day: "numeric" })}</button></th>`;
+    }
+    html += `</tr></thead><tbody>`;
+    for (const id of rosterIds()) {
+      const seat = state.seats[id] || { status: "assigned" };
+      html += `<tr class="${orgDim(id) ? "dim" : ""}">${rowHead(id)}`;
+      for (const d of days) {
+        const c = closedReason(d);
+        if (c) { html += `<td class="closed" title="${esc(c)}"></td>`; continue; }
+        if (seat.status === "assigned") {
+          const nm = seat.assigned_to || "Assigned";
+          html += `<td><div class="mcell assigned" title="Assigned to ${esc(seat.assigned_to || "someone")}"><span class="mlabel fit" data-full="${esc(nm)}" data-init="${esc(seat.assigned_to ? initials(nm) : "")}">${esc(nm)}</span></div></td>`;
+          continue;
+        }
+        if (seat.status === "out_of_service") {
+          html += `<td><div class="mcell oos" title="Out of service${seat.note ? ": " + esc(seat.note) : ""}"><span class="mlabel fit" data-full="${esc(seat.note || "")}">${esc(seat.note || "")}</span></div></td>`;
+          continue;
+        }
+        const list = reservations.filter((r) => r.date === d && r.seat_id === id);
+        const st = dayStatus(list);
+        const chips = list.slice().sort((a, b) => toMin(a.start) - toMin(b.start)).map((r) => barHtml(r, open, span, st)).join("");
+        html += `<td><div class="mcell ${st} bookable chips" data-seat="${id}" data-day="${d}" title="${list.length ? "" : "Free · click to book"}">${chips}</div></td>`;
+      }
+      html += `</tr>`;
+    }
+    html += `</tbody></table>`;
+    const box = $("gantt"); box.className = "matrix"; box.innerHTML = html;
+    fitBarLabels(box);
+  }
+
+  function renderDayRoster() {
+    const open = toMin(state.cfg.open), close = toMin(state.cfg.close), span = close - open;
+    const box = $("gantt"); box.className = "gantt";
+    const c = closedReason(state.date);
+    $("rosterSubtitle").textContent = `${fmtDate(state.date)} · ${c ? c : `${state.reservations.length} reservation${state.reservations.length === 1 ? "" : "s"} · colours use ${fmt12(state.winStart)}–${fmt12(state.winEnd)}`}`;
+    const hours = span / 60;
+    let ticks = ""; for (let m = open; m <= close; m += 60) ticks += `<span style="left:${(m - open) / span * 100}%">${fmtHour(toHHMM(m))}</span>`;
+    let html = `<div class="g-row head"><div></div><div class="g-ticks">${ticks}</div></div>`;
+    for (const id of rosterIds()) {
+      const seat = state.seats[id] || { status: "assigned" };
+      const org = state.orgById[seat.org_id];
+      const sub = seat.status === "assigned" ? "Assigned" : seat.status === "out_of_service" ? "Out of service" : org ? esc(org.name) : "Workstation";
+      let track;
+      if (c) track = `<div class="g-track closed" title="${esc(c)}"></div>`;
+      else if (seat.status === "assigned") track = `<div class="g-track assigned"><span class="mlabel">${esc(seat.assigned_to || "Assigned")}</span></div>`;
+      else if (seat.status === "out_of_service") track = `<div class="g-track oos"><span class="mlabel">${esc(seat.note || "Out of service")}</span></div>`;
+      else {
+        const list = seatBookings(id), st = dayStatus(list);
+        track = `<div class="g-track ${st}" style="--hours:${hours}">${list.map((r) => barHtml(r, open, span, st)).join("")}</div>`;
+      }
+      html += `<div class="g-row ${orgDim(id) ? "dim" : ""}"><div class="g-name">${org ? `<i class="org-dot" style="background:${org.color}"></i>` : ""}${dn(id)}<small>${sub}</small></div>${track}</div>`;
+    }
+    box.innerHTML = html;
+    fitBarLabels(box);
+  }
+
+  // ------------------------------------------------------------------
+  // My reservations
+  // ------------------------------------------------------------------
+  async function loadMine() {
+    const box = $("mineList");
+    if (!state.user) {
+      $("mineSub").textContent = "Sign in to see and cancel your bookings.";
+      box.innerHTML = `<div class="signin-prompt"><p>Sign in to see your reservations.</p><button class="primary-btn" type="button" data-signin>Sign in</button></div>`;
+      box.querySelector("[data-signin]").onclick = () => openAuth("in");
+      return;
+    }
+    $("mineSub").textContent = `Upcoming bookings for ${state.user.name} (${state.user.username}).`;
+    try {
+      const { reservations } = await api("/api/reservations/mine");
+      if (!reservations.length) { box.innerHTML = `<p class="muted">You have no upcoming reservations.</p>`; return; }
+      box.innerHTML = reservations.map((r) => `
+        <div class="mine-item">
+          <div class="mi-seat">${dn(r.seat_id)}</div>
+          <div class="mi-body"><b>${fmtDate(r.date)}</b><br><small>${fmt12(r.start)} – ${fmt12(r.end)} · ${esc(state.seats[r.seat_id]?.label || "")}${r.department ? " · " + esc(r.department) : ""}${r.notes ? " · " + esc(r.notes) : ""}</small></div>
+          <button class="danger-btn" data-cancel="${r.id}">Cancel</button>
+        </div>`).join("");
+      box.querySelectorAll("[data-cancel]").forEach((b) => b.addEventListener("click", async () => {
+        if (!(await confirmBox("Cancel reservation?", "This frees the space for others.", "Cancel reservation", "Keep it"))) return;
+        try {
+          await api(`/api/reservations/${b.dataset.cancel}`, { method: "DELETE" });
+          toast("Reservation cancelled");
+          await loadMine(); await refresh();
+        } catch (e) { toast(e.message, false); }
+      }));
+    } catch (e) { box.innerHTML = `<p class="form-msg err">${esc(e.message)}</p>`; }
+  }
+
+  // ------------------------------------------------------------------
+  // Accounts: sign in, create account, change password
+  // ------------------------------------------------------------------
+  function setUser(user, token) {
+    state.user = user;
+    if (token !== undefined) { state.token = token; store.set("ch_token", token); }
+    $("signinBtn").hidden = !!user; $("userMenu").hidden = !user;
+    document.querySelector(".tab-admin").hidden = !user?.is_admin;
+    if (user) {
+      $("userName").textContent = user.username;
+      $("userAvatar").textContent = (user.first_name[0] + user.last_name[0]).toUpperCase();
+      $("upName").textContent = user.name; $("upUser").textContent = user.username + (user.is_admin ? " · Admin" : "");
+      if (user.org && state.orgs.some((o) => o.name === user.org) && !$("fDept").value) $("fDept").value = user.org;
+    }
+    if (!user?.is_admin && state.view === "admin") switchView("book");
+    renderBookingAs();
+    if (state.view === "mine") loadMine();
+  }
+  function renderBookingAs() {
+    const u = state.user;
+    $("signinPrompt").hidden = !!u; $("bookForm").hidden = !u;
+    $("bookingAs").innerHTML = u ? `<span class="avatar sm">${esc((u.first_name[0] + u.last_name[0]).toUpperCase())}</span><span>Booking as <b>${esc(u.name)}</b> <span class="muted">(${esc(u.username)})</span></span>` : "";
+  }
+  const suggestUsername = (first, last) => {
+    const f = (first || "").replace(/[^A-Za-z]/g, ""), l = (last || "").replace(/[^A-Za-z]/g, "");
+    return f && l ? f[0].toUpperCase() + f.slice(1).toLowerCase() + l[0].toUpperCase() : "";
+  };
+  function openAuth(tab = "in", note = "") {
+    const allowSignup = !!S().allow_self_registration;
+    $("authTabs").hidden = !allowSignup; $("noSignup").hidden = allowSignup;
+    authTab(allowSignup ? tab : "in");
+    $("siMsg").className = note ? "form-msg err" : "form-msg"; $("siMsg").textContent = note;
+    $("suMsg").textContent = ""; $("suMsg").className = "form-msg";
+    $("suOrg").innerHTML = `<option value="">— None —</option>` + state.orgs.map((o) => `<option value="${esc(o.name)}">${esc(o.name)}</option>`).join("");
+    $("authModal").hidden = false;
+    $("authClose").hidden = document.body.classList.contains("locked");
+    setTimeout(() => (tab === "up" && allowSignup ? $("suFirst") : $("siUser")).focus(), 30);
+  }
+  function authTab(t) {
+    document.querySelectorAll("#authTabs button").forEach((b) => b.classList.toggle("on", b.dataset.t === t));
+    $("signinForm").hidden = t !== "in"; $("signupForm").hidden = t !== "up";
+    $("authTitle").textContent = t === "in" ? "Sign in" : "Create your account";
+  }
+  function openPwModal(forced = false) {
+    $("pwModal").hidden = false; $("pwModal").dataset.forced = forced ? "1" : "";
+    $("pwClose").hidden = forced; $("pwCurWrap").hidden = forced;
+    $("pwCancel").hidden = forced; $("pwSignout").hidden = !forced;
+    $("pwTitle").textContent = forced ? "Choose a new password" : "Change password";
+    $("pwIntro").textContent = forced ? "Your password was reset by an administrator. Choose a new one to continue." : "";
+    $("pwIntro").hidden = !forced;
+    for (const i of ["pwCur", "pwNew", "pwNew2"]) $(i).value = "";
+    $("pwMsg").textContent = ""; $("pwMsg").className = "form-msg";
+    setTimeout(() => (forced ? $("pwNew") : $("pwCur")).focus(), 30);
+  }
+  // One dialog for messages and small forms. Closes with OK, Cancel, the × button or Esc.
+  // onOk may throw to keep the dialog open (e.g. to show a validation message).
+  let dialogClose = null;
+  function openDialog({ title, html, ok = "Done", cancel = null, onOk = null, isForm = false }) {
+    $("infoTitle").textContent = title; $("infoBody").innerHTML = html;
+    $("infoOk").textContent = ok; $("infoOk").disabled = false;
+    $("infoCancel").hidden = !cancel; if (cancel) $("infoCancel").textContent = cancel;
+    $("infoModal").dataset.form = isForm ? "1" : "";
+    $("infoModal").hidden = false;
+    return new Promise((res) => {
+      const close = (v) => { $("infoModal").hidden = true; dialogClose = null; res(v); };
+      dialogClose = () => close(false);
+      $("infoOk").onclick = async () => {
+        if (!onOk) return close(true);
+        $("infoOk").disabled = true;
+        try { await onOk(); close(true); } catch { /* onOk shows its own message */ } finally { $("infoOk").disabled = false; }
+      };
+      $("infoCancel").onclick = $("infoClose").onclick = () => close(false);
+      const form = $("infoBody").querySelector("form");
+      if (form) form.addEventListener("submit", (e) => { e.preventDefault(); $("infoOk").click(); });
+    });
+  }
+  const showInfo = (title, html) => openDialog({ title, html });
+  async function afterSignIn(r) {
+    setUser(r.user, r.token);
+    $("authModal").hidden = true;
+    if (r.user.must_change) openPwModal(true);   // stays on the sign-in screen until a new password is set
+    else { await enterApp(); toast(`Signed in as ${r.user.username}`); }
+  }
+  async function signOut() {
+    try { await api("/api/auth/logout", { method: "POST" }); } catch { /* ignore */ }
+    store.set("ch_token", null); location.reload();   // back to the sign-in screen, nothing left on the page
+  }
+  // ----- sign-in gate: nothing of the app is shown or loaded until someone is signed in -----
+  function showGate(pub) {
+    document.body.classList.add("locked");
+    state.cfg = pub; state.orgs = pub.organizations || [];
+    $("siteName").textContent = pub.settings.site_name;
+    document.body.classList.toggle("setup", !!pub.needs_setup);
+    if (pub.needs_setup) { store.set("ch_token", null); $("setupModal").hidden = false; setTimeout(() => $("stFirst").focus(), 50); }
+    else if (!state.user?.must_change) openAuth("in");
+  }
+  async function enterApp() {
+    const cfg = await api("/api/config");
+    if (cfg.public) return showGate(cfg);
+    applyConfig(cfg);
+    setUser(state.user);   // re-apply now that organizations are loaded
+    if (!state.started) {
+      state.started = true;
+      state.rosterDays = +S().roster_days || 5;
+      if (state.orgs.some((o) => o.name === store.get("ch_dept"))) $("fDept").value = store.get("ch_dept");
+      drawPlan($("plan"), "p");
+      let d = state.cfg.today, guard = 0;
+      while (closedReason(d) && guard++ < 14) d = addDays(d, 1);
+      setDate(d);
+    }
+    document.body.classList.remove("locked");
+    for (const m of ["authModal", "setupModal"]) $(m).hidden = true;
+  }
+
+  // ------------------------------------------------------------------
+  // Admin
+  // ------------------------------------------------------------------
+  function openAdmin() {
+    const ok = !!state.user?.is_admin;
+    $("adminLogin").hidden = ok; $("adminPanel").hidden = !ok;
+    if (ok) showAdminSec(state.adminSec);
+  }
+  // what's been edited in Admin but not saved yet
+  function unsavedAdmin() {
+    if (state.view !== "admin") return "";
+    const rows = document.querySelectorAll("#spacesTbl tr.dirty, #orgTbl tr.dirty").length;
+    const parts = [];
+    if (rows) parts.push(`${rows} row${rows === 1 ? "" : "s"} with unsaved changes`);
+    if ($("settingsForm").classList.contains("dirty") && !$("sec-settings").hidden) parts.push("unsaved booking rules");
+    return parts.join(" and ");
+  }
+  async function okToLeaveAdmin() {
+    const what = unsavedAdmin();
+    return !what || confirmBox("Discard unsaved changes?", `You have ${what}. Leaving now will lose them.`, "Discard changes", "Keep editing");
+  }
+  function showAdminSec(sec) {
+    state.adminSec = sec;
+    document.querySelectorAll("#adminNav button").forEach((b) => b.classList.toggle("on", b.dataset.sec === sec));
+    for (const s of ["spaces", "orgs", "users", "reservations", "settings", "closures", "usage"]) $("sec-" + s).hidden = s !== sec;
+    ({ spaces: loadSpaces, orgs: renderOrgs, users: loadUsers, reservations: loadAdminRes, settings: fillSettings, closures: renderClosures, usage: loadUsage })[sec]();
+  }
+
+  async function loadSpaces() {
+    const to = addDays(state.cfg.today, S().max_days_ahead + 1);
+    try {
+      const { reservations } = await api(`/api/admin/reservations?from=${state.cfg.today}&to=${to}`);
+      state.upcomingBySeat = {};
+      for (const r of reservations) state.upcomingBySeat[r.seat_id] = (state.upcomingBySeat[r.seat_id] || 0) + 1;
+      const u = await api("/api/admin/users"); state.users = u.users; state.me = u.me;
+    } catch { return; }
+    renderSpaces();
+  }
+  const orgOptions = (sel, none = "— None —") =>
+    `<option value="">${none}</option>` + state.orgs.map((o) => `<option value="${o.id}" ${o.id === sel ? "selected" : ""}>${esc(o.name)}</option>`).join("");
+
+  function renderSpaces() {
+    const ids = PLAN_SPACES.filter((s) => s.id).map((s) => s.id).sort();
+    const tb = $("spacesTbl").querySelector("tbody");
+    tb.innerHTML = ids.map(spaceRowHtml).join("");
+    tb.querySelectorAll("tr").forEach(wireSpaceRow);
+    syncPicks();
+  }
+  function spaceRowHtml(id) {
+      const s = state.seats[id], org = state.orgById[s.org_id];
+      return `<tr data-id="${id}" class="${state.sel.has(id) ? "hl" : ""}">
+        <td class="chk"><input type="checkbox" data-pick ${state.sel.has(id) ? "checked" : ""} aria-label="Select ${dn(id)}"></td>
+        <td class="sid">${org ? `<i class="org-dot" style="background:${org.color}"></i>` : ""}${dn(id)}<small>Workstation</small></td>
+        <td><select data-f="org_id">${orgOptions(s.org_id)}</select></td>
+        <td><select class="st-sel ${s.status}" data-f="status">
+          <option value="shared" ${s.status === "shared" ? "selected" : ""}>Shared (bookable)</option>
+          <option value="assigned" ${s.status === "assigned" ? "selected" : ""}>Assigned</option>
+          <option value="out_of_service" ${s.status === "out_of_service" ? "selected" : ""}>Out of service</option>
+        </select></td>
+        <td class="assign-cell">${assignPicker(s)}</td>
+        <td><input data-f="note" value="${esc(s.note)}" placeholder="Optional note"></td>
+        <td class="num">${state.upcomingBySeat[id] || 0}</td>
+        <td><div class="row-actions"><button class="sm-btn" data-undo hidden title="Put this row back the way it was">Undo</button><button class="sm-btn save" data-save disabled>Save</button></div></td>
+      </tr>`;
+  }
+  function wireSpaceRow(tr) {
+      const mark = () => { tr.classList.add("dirty"); tr.querySelector("[data-save]").disabled = false; tr.querySelector("[data-undo]").hidden = false; };
+      tr.querySelector("[data-undo]").addEventListener("click", () => {
+        const box = document.createElement("tbody"); box.innerHTML = spaceRowHtml(tr.dataset.id);
+        const fresh = box.firstElementChild; tr.replaceWith(fresh); wireSpaceRow(fresh); syncPicks();
+      });
+      tr.querySelectorAll("[data-f]").forEach((i) => { i.addEventListener("input", mark); i.addEventListener("change", mark); });
+      const sel = tr.querySelector('[data-f="status"]'), pick = tr.querySelector("[data-assign]"), at = tr.querySelector('[data-f="assigned_to"]');
+      const group = tr.querySelector(".other-group");
+      const syncAssign = () => {
+        const assigned = sel.value === "assigned";
+        if (!assigned) pick.value = "";   // shared / out of service: nobody assigned
+        const other = assigned && pick.value === "__other";
+        group.hidden = !other;
+        const box = pick.closest(".csel") || pick; box.hidden = other;
+      };
+      tr.querySelector(".other-back").addEventListener("click", () => {
+        pick.value = ""; at.value = ""; syncAssign(); mark();
+        pick._cselBtn?.click();   // reopen the user list
+      });
+      sel.addEventListener("change", () => {
+        sel.className = "st-sel " + sel.value;
+        syncAssign();
+        if (sel.value === "assigned" && !pick.value) pick._cselBtn?.click();   // open the user list
+      });
+      pick.addEventListener("change", () => {
+        mark();
+        if (pick.value && sel.value !== "assigned") { sel.value = "assigned"; sel.className = "st-sel assigned"; }
+        syncAssign();
+        if (pick.value === "__other") at.focus();
+      });
+      syncAssign();
+      tr.querySelector("[data-save]").addEventListener("click", () => saveSpace(tr));
+      tr.querySelector("[data-pick]").addEventListener("change", (e) => togglePick(tr.dataset.id, e.target.checked));
+      tr.querySelector(".sid").addEventListener("click", () => togglePick(tr.dataset.id));
+  }
+
+  // "Assigned to": pick a user account, or "Other" to type a name for someone without one
+  function assignPicker(s) {
+    const cur = s.assigned_user_id || (s.status === "assigned" && s.assigned_to ? "__other" : "");
+    const users = state.users.filter((u) => !u.disabled || u.id === s.assigned_user_id)
+      .slice().sort((a, b) => a.name.localeCompare(b.name));
+    const opts = [`<option value="">${s.status === "assigned" ? "— Choose a person —" : "— Not assigned —"}</option>`]
+      .concat(users.map((u) => `<option value="${u.id}" ${u.id === cur ? "selected" : ""}>${esc(u.name)} (${esc(u.username)})</option>`))
+      .concat(`<option value="__other" ${cur === "__other" ? "selected" : ""}>Other (no account)…</option>`);
+    // "Other" swaps the dropdown for a text box in the same spot, so the row stays one line
+    return `<select data-assign aria-label="Assigned to">${opts.join("")}</select>
+      <div class="other-group" ${cur === "__other" ? "" : "hidden"}>
+        <input data-f="assigned_to" value="${cur === "__other" ? esc(s.assigned_to) : ""}" placeholder="Type a name or team">
+        <button type="button" class="other-back" title="Choose from the user list" aria-label="Choose from the user list"><svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+      </div>`;
+  }
+
+  // ----- bulk selection -----
+  function togglePick(id, on) {
+    const want = on ?? !state.sel.has(id);
+    want ? state.sel.add(id) : state.sel.delete(id);
+    syncPicks();
+  }
+  function syncPicks() {
+    document.querySelectorAll("#spacesTbl tr[data-id]").forEach((tr) => {
+      const on = state.sel.has(tr.dataset.id);
+      tr.classList.toggle("hl", on); tr.querySelector("[data-pick]").checked = on;
+    });
+    const n = state.sel.size, total = PLAN_SPACES.filter((s) => s.id).length;
+    $("selAll").checked = n === total; $("selAll").indeterminate = n > 0 && n < total;
+    $("bulkCount").textContent = n ? `${n} selected` : "Select spaces to change several at once";
+    $("bulkBar").classList.toggle("active", n > 0);
+    for (const b of ["bulkOrgApply", "bulkStatusApply", "bulkClear"]) $(b).disabled = !n;
+    paintMini();
+  }
+  async function bulkApply(changes, cancel = false) {
+    const ids = [...state.sel].sort();
+    try {
+      const r = await api("/api/admin/seats/bulk", { method: "PUT", body: JSON.stringify({ ids, ...changes, cancel_conflicts: cancel }) });
+      toast(`${r.updated} space${r.updated === 1 ? "" : "s"} updated${r.cancelled ? ` · ${r.cancelled} reservation(s) cancelled` : ""}`);
+      await reloadConfig(); await loadSpaces(); await refresh();
+    } catch (e) {
+      if (e.status === 409 && e.data.conflicts) {
+        if (await confirmBox("Selected spaces have upcoming reservations",
+          `${e.data.conflicts} upcoming reservation(s) on ${ids.map(dn).join(", ")} will be cancelled. People are not notified automatically.`,
+          "Cancel them and apply", "Go back")) return bulkApply(changes, true);
+      } else toast(e.message, false);
+    }
+  }
+
+  async function saveSpace(tr, cancel = false) {
+    const id = tr.dataset.id;
+    const body = { cancel_conflicts: cancel };
+    tr.querySelectorAll("[data-f]").forEach((i) => (body[i.dataset.f] = i.value));
+    const pick = tr.querySelector("[data-assign]").value;
+    body.assigned_user_id = pick && pick !== "__other" ? pick : "";
+    if (pick !== "__other") body.assigned_to = "";   // a user account's name is filled in by the server
+    if (body.status === "assigned" && !pick) { toast(`Choose who ${dn(id)} is assigned to.`, false); return; }
+    try {
+      const res = await api(`/api/admin/seats/${id}`, { method: "PUT", body: JSON.stringify(body) });
+      toast(`${dn(id)} saved${res.cancelled ? ` · ${res.cancelled} reservation(s) cancelled` : ""}`);
+      await reloadConfig(); await loadSpaces(); await refresh();
+    } catch (e) {
+      if (e.status === 409 && e.data.conflicts) {
+        const ok = await confirmBox(`${dn(id)} has upcoming reservations`,
+          `${e.data.conflicts} upcoming reservation(s) will be cancelled if you make this space ${body.status === "assigned" ? "assigned" : "out of service"}. People are not notified automatically.`,
+          "Cancel them and save", "Go back");
+        if (ok) return saveSpace(tr, true);
+      } else toast(e.message, false);
+    }
+  }
+  function paintMini() {
+    const svg = $("miniPlan");
+    if (!svg.firstChild) {
+      drawPlan(svg, "m");
+      svg.addEventListener("click", (e) => {
+        const g = e.target.closest(".seat[data-id]"); if (!g) return;
+        togglePick(g.dataset.id);
+        document.querySelector(`#spacesTbl tr[data-id="${g.dataset.id}"]`)?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      });
+    }
+    for (const s of PLAN_SPACES) {
+      if (!s.id) continue;
+      const g = svg.querySelector(`.seat[data-id="${s.id}"]`), seat = state.seats[s.id];
+      if (seat.status === "shared") {
+        g.querySelector(".cell").style.fill = "";
+        g.setAttribute("class", "seat free"); g.querySelector(".stype").textContent = "Shared";
+      } else paintStatic(g, seat, s);
+      paintOrg(g, seat);
+      if (state.sel.has(s.id)) g.classList.add("hl");
+    }
+  }
+
+  // ----- organizations admin -----
+  function renderOrgs() {
+    if (!$("orgName").value) $("orgColor").value = nextOrgColor();
+    const tb = $("orgTbl").querySelector("tbody");
+    tb.innerHTML = state.orgs.length ? state.orgs.map((o) => `
+      <tr data-org="${o.id}">
+        <td><input data-of="name" value="${esc(o.name)}" maxlength="40"></td>
+        <td><span class="color-field"><input type="color" data-of="color" value="${o.color}"></span></td>
+        <td class="num">${o.spaces}</td>
+        <td><div class="row-actions"><button class="sm-btn" data-oundo hidden title="Put this row back the way it was">Undo</button><button class="sm-btn save" data-osave disabled>Save</button><button class="sm-btn danger" data-odel>Delete</button></div></td>
+      </tr>`).join("")
+      : `<tr class="empty"><td colspan="4">No organizations yet. Add one above.</td></tr>`;
+    tb.querySelectorAll("tr[data-org]").forEach((tr) => {
+      const id = tr.dataset.org, btn = tr.querySelector("[data-osave]");
+      const undo = tr.querySelector("[data-oundo]");
+      tr.querySelectorAll("[data-of]").forEach((i) => i.addEventListener("input", () => { btn.disabled = false; undo.hidden = false; tr.classList.add("dirty"); }));
+      tr.querySelector('[data-of="name"]').addEventListener("keydown", (e) => { if (e.key === "Enter" && !btn.disabled) btn.click(); });
+      undo.addEventListener("click", () => {
+        const o = state.orgById[id];
+        tr.querySelector('[data-of="name"]').value = o.name; tr.querySelector('[data-of="color"]').value = o.color;
+        btn.disabled = true; undo.hidden = true; tr.classList.remove("dirty");
+      });
+      btn.addEventListener("click", async () => {
+        try {
+          await api(`/api/admin/orgs/${id}`, { method: "PUT", body: JSON.stringify({ name: tr.querySelector('[data-of="name"]').value, color: tr.querySelector('[data-of="color"]').value }) });
+          toast("Organization saved"); await reloadConfig(); renderOrgs(); refresh();
+        } catch (e) { toast(e.message, false); }
+      });
+      tr.querySelector("[data-odel]").addEventListener("click", async () => {
+        const o = state.orgById[id];
+        if (!(await confirmBox(`Delete ${o.name}?`, o.spaces ? `Its ${o.spaces} space(s) will no longer belong to any organization. Existing reservations are kept.` : "This organization has no spaces.", "Delete organization", "Keep it"))) return;
+        try { await api(`/api/admin/orgs/${id}`, { method: "DELETE" }); toast(`${o.name} deleted`); await reloadConfig(); renderOrgs(); refresh(); }
+        catch (e) { toast(e.message, false); }
+      });
+    });
+  }
+  async function addOrg(e) {
+    e.preventDefault();
+    try {
+      await api("/api/admin/orgs", { method: "POST", body: JSON.stringify({ name: $("orgName").value, color: $("orgColor").value }) });
+      toast(`${$("orgName").value.trim()} added`);
+      $("orgName").value = ""; $("orgColor").value = nextOrgColor();
+      await reloadConfig(); renderOrgs();
+    } catch (err) { toast(err.message, false); }
+  }
+  const ORG_PALETTE = ["#7c3aed", "#ea580c", "#0891b2", "#db2777", "#65a30d", "#ca8a04", "#4f46e5", "#0d9488", "#be123c", "#475569"];
+  const nextOrgColor = () => ORG_PALETTE.find((c) => !state.orgs.some((o) => o.color.toLowerCase() === c)) || ORG_PALETTE[state.orgs.length % ORG_PALETTE.length];
+
+  // ----- users admin -----
+  const ROLE_LABELS = { user: "User", any_space: "Book any space", admin: "Admin" };
+  const roleOptions = (cur) => Object.entries(ROLE_LABELS).map(([v, l]) => `<option value="${v}" ${v === cur ? "selected" : ""}>${l}</option>`).join("");
+
+  // additional organizations: a person books these as if they were a member
+  const extraOrgs = (u) => (u.extra_orgs || []).map((id) => state.orgById[id]).filter((o) => o && o.name !== u.org);
+  const extraChips = (u) => extraOrgs(u).map((o) => `<span class="xorg" title="Can also book ${esc(o.name)} spaces" style="--c:${o.color}">+ ${esc(o.name)}</span>`).join("");
+  function orgPicker(selected, primary) {
+    if (!state.orgs.length) return `<p class="hint">No organizations yet. Add them in the Organizations section.</p>`;
+    return `<div class="org-picker" id="euExtra">` + state.orgs.map((o) => {
+      const on = selected.includes(o.id) && o.name !== primary;
+      return `<button type="button" class="opick${on ? " on" : ""}" data-oid="${o.id}" aria-pressed="${on}" style="--c:${o.color}" ${o.name === primary ? "hidden" : ""}><i class="org-dot" style="background:${o.color}"></i>${esc(o.name)}<span class="tick">✓</span></button>`;
+    }).join("") + `</div>
+      <div class="picker-tools"><button type="button" class="linkish" data-pick="all">Select all</button><button type="button" class="linkish" data-pick="none">Clear</button></div>`;
+  }
+  function wirePicker() {
+    const box = $("euExtra"); if (!box) return;
+    const set = (b, on) => { b.classList.toggle("on", on); b.setAttribute("aria-pressed", on); };
+    box.querySelectorAll(".opick").forEach((b) => b.addEventListener("click", () => set(b, !b.classList.contains("on"))));
+    document.querySelectorAll("[data-pick]").forEach((a) => a.addEventListener("click", () =>
+      box.querySelectorAll(".opick:not([hidden])").forEach((b) => set(b, a.dataset.pick === "all"))));
+    $("euOrg").addEventListener("change", () => box.querySelectorAll(".opick").forEach((b) => {
+      const hide = state.orgById[b.dataset.oid]?.name === $("euOrg").value; b.hidden = hide; if (hide) set(b, false);
+    }));
+  }
+  const pickedOrgs = () => [...document.querySelectorAll("#euExtra .opick.on:not([hidden])")].map((b) => b.dataset.oid);
+
+  async function loadUsers() {
+    $("nuOrg").innerHTML = `<option value="">— None —</option>` + state.orgs.map((o) => `<option value="${esc(o.name)}">${esc(o.name)}</option>`).join("");
+    try { const r = await api("/api/admin/users"); state.users = r.users; state.me = r.me; } catch (e) { toast(e.message, false); return; }
+    renderUsers();
+  }
+  const fmtWhen = (iso) => iso ? new Date(iso).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "Never";
+  function renderUsers() {
+    const q = $("userQ").value.trim().toLowerCase();
+    const list = state.users.filter((u) => !q || [u.username, u.name, u.org, ...extraOrgs(u).map((o) => o.name)].some((v) => (v || "").toLowerCase().includes(q)));
+    const tb = $("usersTbl").querySelector("tbody");
+    tb.innerHTML = list.length ? list.map((u) => {
+      const me = u.id === state.me, org = state.orgs.find((o) => o.name === u.org);
+      return `<tr data-uid="${u.id}" class="${u.disabled ? "muted-row" : ""}">
+        <td class="sid">${esc(u.username)}${me ? ' <span class="you">you</span>' : ""}</td>
+        <td>${esc(u.name)}</td>
+        <td><div class="org-cell"><span class="org-primary">${org ? `<i class="org-dot" style="background:${org.color}"></i>` : ""}${esc(u.org || "—")}</span>${extraChips(u)}</div></td>
+        <td class="role-cell"><select class="role-sel ${u.role}" data-role ${me ? "disabled title=\"You can't change your own role\"" : ""}>${roleOptions(u.role)}</select></td>
+        <td>${u.disabled ? '<span class="state off">Disabled</span>' : u.must_change ? '<span class="state warn">Must reset password</span>' : '<span class="state on">Active</span>'}</td>
+        <td class="nowrap">${fmtWhen(u.last_login)}</td>
+        <td class="num">${u.upcoming}</td>
+        <td><div class="row-actions">
+          <button class="sm-btn" data-act="edit">Edit</button>
+          <button class="sm-btn" data-act="reset">Reset password</button>
+          <button class="sm-btn" data-act="toggle" ${me ? "disabled" : ""}>${u.disabled ? "Enable" : "Disable"}</button>
+          <button class="sm-btn danger" data-act="delete" ${me ? "disabled" : ""}>Delete</button>
+        </div></td></tr>`;
+    }).join("") : `<tr class="empty"><td colspan="8">${state.users.length ? "No users match." : "No accounts yet."}</td></tr>`;
+  }
+  async function userAction(uid, act) {
+    const u = state.users.find((x) => x.id === uid); if (!u) return;
+    try {
+      if (act === "edit") {
+        const orgs = `<option value="">— None —</option>` + state.orgs.map((o) => `<option value="${esc(o.name)}" ${o.name === u.org ? "selected" : ""}>${esc(o.name)}</option>`).join("");
+        const html = `<form class="edit-user" id="editUserForm">
+            <div class="row two"><label>First name<input id="euFirst" value="${esc(u.first_name)}" maxlength="40"></label><label>Last name<input id="euLast" value="${esc(u.last_name)}" maxlength="40"></label></div>
+            <label>Primary organization<select id="euOrg">${orgs}</select></label>
+            <div class="extra-orgs"><div class="lbl">Can also book for <span class="opt">(pick one or many)</span></div>
+              ${orgPicker(u.extra_orgs || [], u.org)}
+              <p class="hint">They'll be treated as a member of these organizations: they can book their spaces even when spaces are restricted, and they get members' priority.</p></div>
+            <div class="form-msg" id="euMsg" role="alert"></div><button type="submit" hidden></button></form>`;
+        const saved = openDialog({ title: `Edit ${u.username}`, html, ok: "Save changes", cancel: "Cancel", isForm: true, onOk: async () => {
+          try {
+            await api(`/api/admin/users/${uid}`, { method: "PUT", body: JSON.stringify({ first_name: $("euFirst").value, last_name: $("euLast").value, org: $("euOrg").value, extra_orgs: pickedOrgs() }) });
+          } catch (e) { $("euMsg").className = "form-msg err"; $("euMsg").textContent = e.message; throw e; }
+        } });
+        wirePicker();
+        setTimeout(() => $("euFirst").focus(), 30);
+        if (await saved) {
+          toast(`${u.username} updated`); await loadUsers();
+          if (uid === state.user?.id) { const r = await api("/api/auth/me"); setUser(r.user); }
+        }
+        return;
+      }
+      if (act === "reset") {
+        if (!(await confirmBox(`Reset ${u.username}'s password?`, "They'll be signed out everywhere and must choose a new password the next time they sign in with the temporary one.", "Reset password", "Cancel"))) return;
+        const r = await api(`/api/admin/users/${uid}/reset`, { method: "POST", body: "{}" });
+        await showInfo("Temporary password", `<p>Give this to <b>${esc(r.username)}</b>. They'll choose a new password when they sign in.</p><div class="temp-pw"><code>${esc(r.temp_password)}</code><button class="sm-btn" type="button" data-copy="${esc(r.temp_password)}">Copy</button></div>`);
+      } else if (act.startsWith("role:")) {
+        const role = act.slice(5);
+        const msg = { admin: "Admins can manage spaces, users, organizations, booking rules and all reservations, and book any space at any time.",
+          any_space: "They can book any shared space, including other organizations' spaces (within the priority window), and aren't held to the per-person limits.",
+          user: "Normal booking rules apply: their own organization's spaces and unassigned ones." }[role];
+        if (!(await confirmBox(`Change ${u.username} to ${ROLE_LABELS[role]}?`, msg, "Change role", "Cancel"))) { renderUsers(); return; }
+        await api(`/api/admin/users/${uid}`, { method: "PUT", body: JSON.stringify({ role }) });
+        toast(`${u.username} is now: ${ROLE_LABELS[role]}`);
+      } else if (act === "toggle") {
+        await api(`/api/admin/users/${uid}`, { method: "PUT", body: JSON.stringify({ disabled: !u.disabled }) });
+        toast(u.disabled ? `${u.username} enabled` : `${u.username} disabled`);
+      } else if (act === "delete") {
+        if (!(await confirmBox(`Delete ${u.username}?`, `This removes the account${u.upcoming ? ` and cancels ${u.upcoming} upcoming reservation(s)` : ""}. Past bookings stay in reports.`, "Delete account", "Keep it"))) return;
+        const r = await api(`/api/admin/users/${uid}`, { method: "DELETE" });
+        toast(`${u.username} deleted${r.cancelled ? ` · ${r.cancelled} reservation(s) cancelled` : ""}`);
+        refresh();
+      }
+      await loadUsers();
+    } catch (e) { toast(e.message, false); }
+  }
+  async function createUser(e) {
+    e.preventDefault();
+    const body = { first_name: $("nuFirst").value, last_name: $("nuLast").value, username: $("nuUser").value.trim(),
+      org: $("nuOrg").value, password: $("nuPw").value, role: $("nuRole").value };
+    try {
+      const r = await api("/api/admin/users", { method: "POST", body: JSON.stringify(body) });
+      for (const i of ["nuFirst", "nuLast", "nuUser", "nuPw"]) $(i).value = ""; $("nuRole").value = "user"; delete $("nuUser").dataset.edited;
+      await loadUsers();
+      await showInfo("Account created", `<p><b>${esc(r.username)}</b> can now sign in with this temporary password, then choose their own.</p><div class="temp-pw"><code>${esc(r.temp_password)}</code><button class="sm-btn" type="button" data-copy="${esc(r.temp_password)}">Copy</button></div>`);
+    } catch (err) { toast(err.message, false); }
+  }
+
+  function resQuery() {
+    const p = new URLSearchParams({ from: $("rfFrom").value, to: $("rfTo").value });
+    if ($("rfSeat").value) p.set("seat", $("rfSeat").value);
+    if ($("rfQ").value.trim()) p.set("q", $("rfQ").value.trim());
+    return p.toString();
+  }
+  async function loadAdminRes() {
+    if (!$("rfFrom").value) { $("rfFrom").value = state.cfg.today; $("rfTo").value = addDays(state.cfg.today, 30); }
+    $("rfSeat").innerHTML = `<option value="">All spaces</option>` + PLAN_SPACES.filter((s) => s.id).map((s) => s.id).sort().map((id) => `<option value="${id}" ${$("rfSeat").value === id ? "selected" : ""}>${dn(id)}</option>`).join("");
+    let data;
+    try { data = await api("/api/admin/reservations?" + resQuery()); } catch (e) { if (e.status !== 401) toast(e.message, false); return; }
+    const tb = $("resTbl").querySelector("tbody");
+    tb.innerHTML = data.reservations.length ? data.reservations.map((r) => `
+      <tr><td>${fmtDate(r.date, { weekday: "short", month: "short", day: "numeric" })}</td><td class="sid">${dn(r.seat_id)}</td>
+      <td>${fmt12(r.start)}–${fmt12(r.end)}</td><td>${esc(r.name)}</td><td>${esc(r.username || r.email)}</td><td>${esc(r.department)}</td>
+      <td>${esc(r.notes)}</td><td><button class="sm-btn danger" data-cancel="${r.id}" data-label="${esc(r.name)} · ${dn(r.seat_id)} · ${r.date}">Cancel</button></td></tr>`).join("")
+      : `<tr class="empty"><td colspan="8">No reservations match.</td></tr>`;
+    $("resCount").textContent = `${data.reservations.length} reservation(s), ${data.from} to ${data.to}`;
+    tb.querySelectorAll("[data-cancel]").forEach((b) => b.addEventListener("click", async () => {
+      if (!(await confirmBox("Cancel this reservation?", b.dataset.label + ". The person is not notified automatically.", "Cancel reservation", "Keep it"))) return;
+      try { await api(`/api/admin/reservations/${b.dataset.cancel}`, { method: "DELETE" }); toast("Reservation cancelled"); loadAdminRes(); refresh(); }
+      catch (e) { toast(e.message, false); }
+    }));
+  }
+  async function exportCsv() {
+    try {
+      const res = await fetch("/api/admin/export.csv?" + resQuery(), { headers: { "X-Session-Token": state.token } });
+      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || "Export failed");
+      const url = URL.createObjectURL(await res.blob());
+      const a = document.createElement("a"); a.href = url; a.download = `reservations_${$("rfFrom").value}_${$("rfTo").value}.csv`;
+      document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (e) { toast(e.message, false); }
+  }
+
+  function fillSettings() {
+    const f = $("settingsForm"), s = S();
+    const hourOpts = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i).map((h) => `<option value="${h}">${fmt12(toHHMM(h * 60))}</option>`).join("");
+    f.open_hour.innerHTML = hourOpts(0, 23); f.close_hour.innerHTML = hourOpts(1, 24);
+    for (const k of ["site_name", "roster_days", "open_hour", "close_hour", "slot_minutes", "max_days_ahead", "max_hours_per_booking", "max_upcoming_per_person"]) f[k].value = s[k];
+    f.weekends_open.checked = !!s.weekends_open;
+    f.allow_multiple_per_person.checked = !!s.allow_multiple_per_person;
+    f.anyone_any_space.checked = !s.restrict_org_spaces;   // shown as "Anyone can book any space"
+    f.outsider_days_ahead.value = s.outsider_days_ahead;
+    f.allow_self_registration.checked = !!s.allow_self_registration;
+    $("settingsMsg").textContent = ""; $("settingsMsg").className = "form-msg";
+    f.classList.remove("dirty"); $("settingsReset").hidden = true;
+  }
+  async function saveSettings(e) {
+    e.preventDefault();
+    const f = e.target, body = {};
+    for (const k of ["site_name", "roster_days", "open_hour", "close_hour", "slot_minutes", "max_days_ahead", "max_hours_per_booking", "max_upcoming_per_person"]) body[k] = f[k].value;
+    body.weekends_open = f.weekends_open.checked ? 1 : 0;
+    body.allow_multiple_per_person = f.allow_multiple_per_person.checked ? 1 : 0;
+    body.restrict_org_spaces = f.anyone_any_space.checked ? 0 : 1;
+    body.outsider_days_ahead = f.outsider_days_ahead.value;
+    body.allow_self_registration = f.allow_self_registration.checked ? 1 : 0;
+    const msg = $("settingsMsg");
+    try {
+      await api("/api/admin/settings", { method: "PUT", body: JSON.stringify(body) });
+      await reloadConfig(); state.rosterDays = +S().roster_days; await refresh();
+      fillSettings(); msg.className = "form-msg ok"; msg.textContent = "Saved.";
+      toast("Booking rules updated");
+    } catch (err) { msg.className = "form-msg err"; msg.textContent = err.message; }
+  }
+
+  function renderClosures() {
+    $("clDate").min = state.cfg.today;
+    const tb = $("closuresTbl").querySelector("tbody");
+    const list = Object.entries(state.closures).sort(([a], [b]) => a.localeCompare(b));
+    tb.innerHTML = list.length ? list.map(([d, r]) => `<tr class="${d < state.cfg.today ? "past" : ""}"><td>${fmtDate(d, { weekday: "short", month: "short", day: "numeric", year: "numeric" })}${d < state.cfg.today ? ' <span class="muted small">(past)</span>' : ""}</td><td>${esc(r)}</td><td><button class="sm-btn danger" data-del="${d}">Remove</button></td></tr>`).join("")
+      : `<tr class="empty"><td colspan="3">No closures scheduled.</td></tr>`;
+    tb.querySelectorAll("[data-del]").forEach((b) => b.addEventListener("click", async () => {
+      try { await api(`/api/admin/closures/${b.dataset.del}`, { method: "DELETE" }); toast("Closure removed"); await reloadConfig(); renderClosures(); refresh(); }
+      catch (e) { toast(e.message, false); }
+    }));
+  }
+  async function addClosure(e, cancel = false) {
+    e?.preventDefault?.();
+    const body = { date: $("clDate").value, reason: $("clReason").value, cancel_conflicts: cancel };
+    try {
+      const r = await api("/api/admin/closures", { method: "POST", body: JSON.stringify(body) });
+      toast(`Closed ${fmtDate(body.date, { month: "short", day: "numeric" })}${r.cancelled ? ` · ${r.cancelled} reservation(s) cancelled` : ""}`);
+      $("clDate").value = ""; $("clReason").value = "";
+      await reloadConfig(); renderClosures(); refresh();
+    } catch (err) {
+      if (err.status === 409 && err.data.conflicts) {
+        if (await confirmBox("Reservations exist that day", `${err.data.conflicts} reservation(s) on ${body.date} will be cancelled. People are not notified automatically.`, "Close day and cancel", "Go back")) return addClosure(null, true);
+      } else toast(err.message, false);
+    }
+  }
+
+  async function loadUsage(e) {
+    e?.preventDefault?.();
+    if (!$("uTo").value) { $("uTo").value = state.cfg.today; $("uFrom").value = addDays(state.cfg.today, -29); }
+    let u;
+    try { u = await api(`/api/admin/usage?from=${$("uFrom").value}&to=${$("uTo").value}&include_assigned=${$("uAssigned").checked ? 1 : 0}`); } catch (err) { if (err.status !== 401) toast(err.message, false); return; }
+    const busiest = [...u.by_weekday].sort((a, b) => b.hours - a.hours)[0];
+    $("usageKpis").innerHTML = `
+      <div class="kpi"><b>${u.overall_utilization}%</b><span>Avg utilization</span></div>
+      <div class="kpi"><b>${u.total_reservations}</b><span>Reservations</span></div>
+      ${(() => {
+        // with assigned spaces included, the hours total adds their full open hours too
+        const asg = u.seats.filter((x) => x.assigned).reduce((n, x) => n + x.hours, 0);
+        return u.include_assigned && asg
+          ? `<div class="kpi"><b>${Math.round((u.total_hours + asg) * 10) / 10}</b><span>Hours used</span><small>${u.total_hours} booked + ${Math.round(asg * 10) / 10} assigned</small></div>`
+          : `<div class="kpi"><b>${u.total_hours}</b><span>Hours booked</span></div>`;
+      })()}
+      <div class="kpi"><b>${u.unique_people}</b><span>Unique people</span></div>
+      <div class="kpi"><b>${busiest ? busiest.day : "—"}</b><span>Busiest weekday</span></div>
+      <div class="kpi"><b>${u.open_days}</b><span>Open days</span></div>
+      ${u.include_assigned ? `<div class="kpi"><b>${u.assigned_spaces}</b><span>Assigned spaces</span></div>` : ""}`;
+    const rows = u.seats.slice().sort((a, b) => dn(a.seat_id).localeCompare(dn(b.seat_id), undefined, { numeric: true }));
+    $("usageTbl").querySelector("tbody").innerHTML = rows.length ? rows.map((s) => `
+      <tr class="${s.assigned ? "assigned-row" : ""}"><td class="sid">${dn(s.seat_id)}${s.assigned ? `<small>Assigned${s.assigned_to ? " · " + esc(s.assigned_to) : ""}</small>` : ""}</td>
+      <td class="num">${s.assigned ? "—" : s.reservations}</td><td class="num">${s.hours}</td><td class="num">${s.assigned ? "—" : s.people}</td>
+      <td><div class="ubar ${s.assigned ? "assigned" : ""}"><div class="track"><div class="fill" style="width:${Math.min(100, s.utilization)}%"></div></div><span>${s.utilization}%</span></div></td></tr>`).join("")
+      : `<tr class="empty"><td colspan="5">No spaces to report.</td></tr>`;
+  }
+
+  // ------------------------------------------------------------------
+  // Data loading
+  // ------------------------------------------------------------------
+  function applyConfig(cfg) {
+    state.cfg = cfg; state.seats = {}; state.bookable = new Set(); state.closures = {};
+    for (const s of cfg.seats) { state.seats[s.id] = s; if (s.status === "shared") state.bookable.add(s.id); }
+    for (const c of cfg.closures) state.closures[c.day] = c.reason || "";
+    state.orgs = cfg.organizations || []; state.orgById = Object.fromEntries(state.orgs.map((o) => [o.id, o]));
+    if (state.orgFilter && state.orgFilter !== "__none" && !state.orgById[state.orgFilter]) state.orgFilter = "";
+    // booking-form organization list (keep the current choice)
+    const curDept = $("fDept").value || store.get("ch_dept") || "";
+    $("fDept").innerHTML = `<option value="">— Select organization —</option>` + state.orgs.map((o) => `<option value="${esc(o.name)}">${esc(o.name)}</option>`).join("");
+    if (state.orgs.some((o) => o.name === curDept)) $("fDept").value = curDept;
+    // toolbar filter + legend
+    $("orgFilterGroup").hidden = !state.orgs.length;
+    $("orgFilter").innerHTML = `<option value="">All organizations</option>` + state.orgs.map((o) => `<option value="${o.id}">${esc(o.name)}</option>`).join("") + `<option value="__none">No organization</option>`;
+    $("orgFilter").value = state.orgFilter;
+    $("orgLegend").innerHTML = $("rosterOrgLegend").innerHTML = state.orgs.map((o) => `<li><button type="button" class="org-chip ${state.orgFilter === o.id ? "on" : ""}" data-org="${o.id}"><span class="sw" style="background:${o.color};border-color:${o.color}"></span>${esc(o.name)}</button></li>`).join("");
+    $("bulkOrg").innerHTML = orgOptions("", "— No organization —");
+    $("siteName").textContent = S().site_name;
+    document.querySelectorAll(".siteNameTxt").forEach((n) => (n.textContent = S().site_name));
+    const open = toMin(cfg.open), close = toMin(cfg.close), slot = cfg.slot_minutes;
+    const clamp = (v, lo, hi) => toHHMM(Math.min(hi, Math.max(lo, Math.round(toMin(v) / slot) * slot)));
+    const ws = clamp(state.winStart || "09:00", open, close - slot);
+    let we = clamp(state.winEnd || "17:00", open + slot, close); if (toMin(we) <= toMin(ws)) we = toHHMM(toMin(ws) + slot);
+    timeOptions($("winStart"), open, close - slot, ws); timeOptions($("winEnd"), open + slot, close, we);
+    timeOptions($("fStart"), open, close - slot, ws); timeOptions($("fEnd"), open + slot, close, we);
+    state.winStart = ws; state.winEnd = we;
+    $("fSeat").innerHTML = [...state.bookable].map((id) => `<option value="${id}">${dn(id)} · Workstation</option>`).join("");
+    if (state.selected && state.bookable.has(state.selected)) $("fSeat").value = state.selected;
+    const max = addDays(cfg.today, cfg.max_days_ahead);
+    for (const inp of [$("viewDate"), $("fDate")]) { inp.min = cfg.today; inp.max = max; }
+    // roster range buttons
+    const opts = [...new Set([1, 5, 10, 20, +S().roster_days])].sort((a, b) => a - b);
+    $("rosterRange").innerHTML = opts.map((n) => `<button data-days="${n}">${n === 1 ? "Day" : n + " days"}</button>`).join("");
+  }
+  async function reloadConfig() { applyConfig(await api("/api/config")); }
+
+  async function refresh() {
+    const { reservations } = await api(`/api/reservations?date=${state.date}`);
+    state.reservations = reservations;
+    renderPlan(); renderSide();
+    if (state.view === "roster") await renderRoster();
+  }
+  function setDate(iso) {
+    state.date = iso; $("viewDate").value = iso; $("fDate").value = iso;
+    refresh().catch((e) => toast(e.message, false));
+  }
+  function timeOptions(sel, from, to, value) {
+    sel.innerHTML = "";
+    for (let m = from; m <= to; m += state.cfg.slot_minutes) {
+      const o = document.createElement("option"); o.value = toHHMM(m); o.textContent = fmt12(toHHMM(m)); sel.appendChild(o);
+    }
+    if (value) sel.value = value;
+  }
+  // booking form: if the space belongs to an organization, preselect it and explain
+  function applySeatOrg(id) {
+    const org = state.orgById[state.seats[id]?.org_id], restrict = !!S().restrict_org_spaces, note = $("orgNote");
+    const u = state.user || {}, primary = org && (u.org || "").toLowerCase() === org.name.toLowerCase();
+    const member = org && (primary || (u.extra_orgs || []).includes(org.id));
+    const elevated = u.is_admin || u.can_book_any, days = +S().outsider_days_ahead;
+    const win = days === 0 ? "on the day" : days === 1 ? "the day before or on the day" : `up to ${days} days ahead`;
+    if (u.org && state.orgs.some((o) => o.name === u.org)) $("fDept").value = u.org;
+    $("orgOpt").textContent = "(optional)";
+    if (!org) { note.hidden = true; return; }
+    note.hidden = false;
+    const dot = `<i class="org-dot" style="background:${org.color}"></i>`;
+    if (primary) note.innerHTML = `${dot}Your organization's space (<b>${esc(org.name)}</b>). Members get priority.`;
+    else if (member) note.innerHTML = `${dot}Belongs to <b>${esc(org.name)}</b>. An administrator has given you member access, so you get priority too.`;
+    else if (u.is_admin) note.innerHTML = `${dot}Belongs to <b>${esc(org.name)}</b>. As an admin you can book it any time.`;
+    else if (restrict && !elevated) note.innerHTML = `${dot}Reserved for <b>${esc(org.name)}</b>. Only its members can book this space.`;
+    else note.innerHTML = `${dot}Belongs to <b>${esc(org.name)}</b>, whose members get priority. You can book it ${win}.`;
+  }
+  function selectSeat(id) {
+    if (!state.bookable.has(id)) return;
+    state.selected = id;
+    $("fSeat").value = id;
+    const slot = suggestSlot(id);
+    $("fStart").value = slot ? toHHMM(slot[0]) : state.winStart;
+    $("fEnd").value = slot ? toHHMM(slot[1]) : state.winEnd;
+    $("formMsg").textContent = ""; $("formMsg").className = "form-msg";
+    applySeatOrg(id);
+    renderPlan(); renderSide();
+    if (window.matchMedia("(max-width: 1100px)").matches) $("side").scrollIntoView({ behavior: "smooth" });
+  }
+  function closeSeat() {
+    if (!state.selected) return;
+    const id = state.selected; state.selected = null;
+    $("formMsg").textContent = ""; $("formMsg").className = "form-msg";
+    renderPlan(); renderSide();
+    $("plan").querySelector(`.seat[data-id="${id}"]`)?.focus();
+  }
+  function switchView(view) {
+    document.querySelectorAll(".tab").forEach((x) => x.classList.toggle("active", x.dataset.view === view));
+    state.view = view;
+    for (const v of ["book", "roster", "mine", "admin"]) $("view-" + v).hidden = v !== view;
+    $("side").hidden = view !== "book";
+    $("toolbar").hidden = view === "admin" || view === "mine";   // date and availability only apply to the plan and roster
+    document.querySelector(".layout").style.gridTemplateColumns = view === "book" ? "" : "1fr";
+    if (view === "roster") renderRoster().catch((e) => toast(e.message, false));
+    if (view === "mine") loadMine();
+    if (view === "admin") openAdmin();
+  }
+
+  // ------------------------------------------------------------------
+  // Wire up
+  // ------------------------------------------------------------------
+  function bind() {
+    const svg = $("plan"), tip = $("tooltip");
+    svg.addEventListener("click", (e) => { const g = e.target.closest(".seat[data-id]"); if (g) selectSeat(g.dataset.id); });
+    svg.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter" && e.key !== " ") return;
+      const g = e.target.closest(".seat[data-id]"); if (g) { e.preventDefault(); selectSeat(g.dataset.id); }
+    });
+    svg.addEventListener("mousemove", (e) => {
+      const g = e.target.closest(".seat[data-id]");
+      if (!g) { tip.hidden = true; return; }
+      const id = g.dataset.id, seat = state.seats[id];
+      if (!seat || seat.status === "assigned") tip.innerHTML = `<b>${dn(id)}</b><br>Assigned${seat?.assigned_to ? " to " + esc(seat.assigned_to) : ""} · not bookable`;
+      else if (seat.status === "out_of_service") tip.innerHTML = `<b>${dn(id)}</b><br>Out of service${seat.note ? " · " + esc(seat.note) : ""}`;
+      else {
+        const list = seatBookings(id);
+        const org = state.orgById[seat.org_id];
+        tip.innerHTML = `<b>${dn(id)}</b> · ${esc(seat.label)}<br>` +
+          (org ? `<span class="tip-org" style="--c:${org.color}">${esc(org.name)}${S().restrict_org_spaces ? " only" : ""}</span><br>` : "") +
+          (list.length ? list.map((r) => `${fmt12(r.start)}–${fmt12(r.end)} · ${esc(r.name)}`).join("<br>") : "Free all day") +
+          `<br><span style="opacity:.7">Click to reserve</span>`;
+      }
+      const wrap = svg.parentElement.getBoundingClientRect();
+      let x = e.clientX - wrap.left + 14; const y = e.clientY - wrap.top + 14;
+      tip.hidden = false;
+      if (x + tip.offsetWidth > wrap.width) x -= tip.offsetWidth + 28;
+      tip.style.left = x + "px"; tip.style.top = y + "px";
+    });
+    svg.addEventListener("mouseleave", () => (tip.hidden = true));
+
+    $("viewDate").addEventListener("change", (e) => e.target.value && setDate(e.target.value));
+    $("prevDay").addEventListener("click", () => setDate(addDays(state.date, -1)));
+    $("nextDay").addEventListener("click", () => setDate(addDays(state.date, 1)));
+    $("todayBtn").addEventListener("click", () => setDate(state.cfg.today));
+    const onWin = () => {
+      if (toMin($("winEnd").value) <= toMin($("winStart").value)) $("winEnd").value = toHHMM(Math.min(toMin(state.cfg.close), toMin($("winStart").value) + 60));
+      state.winStart = $("winStart").value; state.winEnd = $("winEnd").value;
+      if (state.selected) { const sl = suggestSlot(state.selected); if (sl) { $("fStart").value = toHHMM(sl[0]); $("fEnd").value = toHHMM(sl[1]); } }
+      else { $("fStart").value = state.winStart; $("fEnd").value = state.winEnd; }
+      renderPlan(); renderSide();
+      if (state.view === "roster") renderRoster().catch(() => {});
+    };
+    $("winStart").addEventListener("change", onWin);
+    $("winEnd").addEventListener("change", onWin);
+
+    const goView = async (v) => { if (state.view === "admin" && v !== "admin" && !(await okToLeaveAdmin())) return; switchView(v); };
+    document.querySelectorAll(".tab").forEach((t) => t.addEventListener("click", () => goView(t.dataset.view)));
+    $("rosterRange").addEventListener("click", (e) => {
+      const b = e.target.closest("button"); if (!b) return;
+      state.rosterDays = +b.dataset.days; renderRoster().catch((er) => toast(er.message, false));
+    });
+    $("gantt").addEventListener("click", (e) => {
+      const go = e.target.closest("[data-goto]");
+      if (go) { state.rosterDays = 1; setDate(go.dataset.goto); return; }
+      const c = e.target.closest(".mcell.bookable");
+      if (c) { switchView("book"); setDate(c.dataset.day); selectSeat(c.dataset.seat); }
+    });
+
+    $("sdFree").addEventListener("click", (e) => {
+      const c = e.target.closest(".free-chip"); if (!c) return;
+      $("fStart").value = c.dataset.s; $("fEnd").value = c.dataset.e; renderProposal();
+    });
+    $("fStart").addEventListener("change", () => {
+      if (toMin($("fEnd").value) <= toMin($("fStart").value)) $("fEnd").value = toHHMM(Math.min(toMin(state.cfg.close), toMin($("fStart").value) + state.cfg.slot_minutes));
+      renderProposal();
+    });
+    $("fEnd").addEventListener("change", renderProposal);
+    $("fSeat").addEventListener("change", (e) => selectSeat(e.target.value));
+    $("fDate").addEventListener("change", (e) => e.target.value && setDate(e.target.value));
+    document.querySelectorAll(".quick button").forEach((b) => b.addEventListener("click", () => {
+      const o = state.cfg.open, c = state.cfg.close, noon = toMin("12:00");
+      const mid = noon > toMin(o) && noon < toMin(c) ? "12:00" : toHHMM(Math.round((toMin(o) + toMin(c)) / 2 / state.cfg.slot_minutes) * state.cfg.slot_minutes);
+      const [s, en] = { morning: [o, mid], afternoon: [mid, c], full: [o, c] }[b.dataset.q];
+      $("fStart").value = s; $("fEnd").value = en; renderProposal();
+    }));
+    $("bookForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const msg = $("formMsg"); msg.className = "form-msg"; msg.textContent = "";
+      const body = Object.fromEntries(new FormData(e.target).entries());
+      const btn = $("submitBtn"); btn.disabled = true; btn.textContent = "Reserving…";
+      try {
+        const { reservation: r } = await api("/api/reservations", { method: "POST", body: JSON.stringify(body) });
+        store.set("ch_dept", body.department || ""); if (state.user) state.user.org = body.department || state.user.org;
+        toast(`${dn(r.seat_id)} reserved · ${fmtDate(r.date, { weekday: "short", month: "short", day: "numeric" })}, ${fmt12(r.start)}–${fmt12(r.end)}`);
+        $("fNotes").value = "";
+        if (r.date !== state.date) setDate(r.date); else await refresh();
+      } catch (err) { msg.className = "form-msg err"; msg.textContent = err.message; }
+      finally { btn.disabled = false; btn.textContent = "Reserve space"; renderSide(); }
+    });
+
+    // admin
+    // accounts
+    $("signinBtn").addEventListener("click", () => openAuth("in"));
+    $("promptSignin").addEventListener("click", () => openAuth("in"));
+    $("authClose").addEventListener("click", () => ($("authModal").hidden = true));
+    $("authTabs").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) authTab(b.dataset.t); });
+    $("signinForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const msg = $("siMsg"); msg.className = "form-msg"; msg.textContent = "";
+      try {
+        const r = await api("/api/auth/login", { method: "POST", body: JSON.stringify({ username: $("siUser").value.trim(), password: $("siPw").value }) });
+        $("siPw").value = ""; afterSignIn(r);
+      } catch (err) { msg.className = "form-msg err"; msg.textContent = err.message; }
+    });
+    // username fills in from the person's own name; the hint shows THEIR username, not a fixed example
+    const DEFAULT_HINT = "Your first name plus your last initial. It fills in as you type your name.";
+    const syncUser = (first, last, user, hint) => {
+      const sug = suggestUsername($(first).value, $(last).value);
+      if (!$(user).dataset.edited) $(user).value = sug;
+      if (!hint) return;
+      const cur = $(user).value.trim();
+      $(hint).innerHTML = !sug ? DEFAULT_HINT
+        : cur === sug ? `Your username will be <b>${esc(sug)}</b>.`
+        : `Usernames are first name plus last initial: yours is <b>${esc(sug)}</b>. Add a number only if it's taken, e.g. ${esc(sug)}2.`;
+    };
+    for (const [f, l, u, hnt] of [["suFirst", "suLast", "suUser", "suHint"], ["nuFirst", "nuLast", "nuUser", null], ["stFirst", "stLast", "stUser", "stHint"]]) {
+      const run = () => syncUser(f, l, u, hnt);
+      $(f).addEventListener("input", run); $(l).addEventListener("input", run);
+      $(u).addEventListener("input", () => { $(u).dataset.edited = $(u).value ? "1" : ""; run(); });
+    }
+    $("signupForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const msg = $("suMsg"); msg.className = "form-msg"; msg.textContent = "";
+      if ($("suPw").value !== $("suPw2").value) { msg.className = "form-msg err"; msg.textContent = "Passwords don't match."; return; }
+      try {
+        const r = await api("/api/auth/register", { method: "POST", body: JSON.stringify({
+          first_name: $("suFirst").value, last_name: $("suLast").value, username: $("suUser").value.trim(),
+          org: $("suOrg").value, password: $("suPw").value }) });
+        for (const i of ["suFirst", "suLast", "suUser", "suPw", "suPw2"]) $(i).value = ""; delete $("suUser").dataset.edited;
+        afterSignIn(r); toast(`Welcome, ${r.user.first_name}! Your username is ${r.user.username}.`);
+      } catch (err) { msg.className = "form-msg err"; msg.textContent = err.message; }
+    });
+    $("setupForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const msg = $("stMsg"); msg.className = "form-msg"; msg.textContent = "";
+      if ($("stPw").value !== $("stPw2").value) { msg.className = "form-msg err"; msg.textContent = "Passwords don't match."; return; }
+      try {
+        const r = await api("/api/setup", { method: "POST", body: JSON.stringify({
+          first_name: $("stFirst").value, last_name: $("stLast").value, username: $("stUser").value.trim(), password: $("stPw").value }) });
+        $("setupModal").hidden = true;
+        setUser(r.user, r.token);
+        await enterApp();
+        await showInfo("You're all set", `<p>Your administrator account <b>${esc(r.user.username)}</b> is ready and you're signed in.</p><p>Next, open <b>⚙ Admin</b> to add organizations, choose which spaces are shared, and create accounts or let people register.</p>`);
+      } catch (err) {
+        if (err.status === 409) { $("setupModal").hidden = true; openAuth("in", err.message); return; }
+        msg.className = "form-msg err"; msg.textContent = err.message;
+      }
+    });
+    $("pwClose").addEventListener("click", () => ($("pwModal").hidden = true));
+    $("pwCancel").addEventListener("click", () => ($("pwModal").hidden = true));
+    $("pwSignout").addEventListener("click", () => signOut());
+    $("pwForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const msg = $("pwMsg"); msg.className = "form-msg"; msg.textContent = "";
+      if ($("pwNew").value !== $("pwNew2").value) { msg.className = "form-msg err"; msg.textContent = "Passwords don't match."; return; }
+      try {
+        const r = await api("/api/auth/password", { method: "POST", body: JSON.stringify({ current_password: $("pwCur").value, new_password: $("pwNew").value }) });
+        $("pwModal").hidden = true; setUser(r.user); toast("Password updated");
+        if (state.started) refresh(); else await enterApp();
+      } catch (err) { msg.className = "form-msg err"; msg.textContent = err.message; }
+    });
+    const pop = (open) => { $("userPop").hidden = !open; $("userChip").setAttribute("aria-expanded", String(open)); };
+    $("userChip").addEventListener("click", (e) => { e.stopPropagation(); pop($("userPop").hidden); });
+    document.addEventListener("click", (e) => { if (!$("userMenu").contains(e.target)) pop(false); });
+    $("upMine").addEventListener("click", () => { pop(false); goView("mine"); });
+    $("upPw").addEventListener("click", () => { pop(false); openPwModal(false); });
+    $("upOut").addEventListener("click", () => { pop(false); signOut(); });
+    document.addEventListener("click", (e) => {
+      const c = e.target.closest("[data-copy]"); if (!c) return;
+      try { navigator.clipboard.writeText(c.dataset.copy); c.textContent = "Copied"; } catch { /* ignore */ }
+    });
+    // users admin
+    $("userForm").addEventListener("submit", createUser);
+    $("userQ").addEventListener("input", renderUsers);
+    $("usersTbl").addEventListener("change", (e) => {
+      const sel = e.target.closest("[data-role]"); if (!sel) return;
+      userAction(sel.closest("tr").dataset.uid, "role:" + sel.value);
+    });
+    $("usersTbl").addEventListener("click", (e) => {
+      const b = e.target.closest("[data-act]"); if (!b || b.disabled) return;
+      userAction(b.closest("tr").dataset.uid, b.dataset.act);
+    });
+    $("orgForm").addEventListener("submit", addOrg);
+    $("selAll").addEventListener("change", (e) => {
+      PLAN_SPACES.filter((p) => p.id).forEach((p) => (e.target.checked ? state.sel.add(p.id) : state.sel.delete(p.id)));
+      syncPicks();
+    });
+    $("bulkClear").addEventListener("click", () => { state.sel.clear(); syncPicks(); });
+    $("bulkOrgApply").addEventListener("click", () => bulkApply({ org_id: $("bulkOrg").value || null }));
+    $("bulkStatusApply").addEventListener("click", () => bulkApply({ status: $("bulkStatus").value }));
+    const setOrgFilter = (v) => {
+      state.orgFilter = v; $("orgFilter").value = v;
+      document.querySelectorAll("#orgLegend .org-chip, #rosterOrgLegend .org-chip").forEach((c) => c.classList.toggle("on", c.dataset.org === v));
+      renderPlan();
+      if (state.view === "roster") renderRoster().catch(() => {});
+    };
+    $("orgFilter").addEventListener("change", (e) => setOrgFilter(e.target.value));
+    for (const lg of ["orgLegend", "rosterOrgLegend"])
+      $(lg).addEventListener("click", (e) => { const c = e.target.closest(".org-chip"); if (c) setOrgFilter(state.orgFilter === c.dataset.org ? "" : c.dataset.org); });
+    $("adminNav").addEventListener("click", async (e) => {
+      const b = e.target.closest("button"); if (!b || b.dataset.sec === state.adminSec) return;
+      if (await okToLeaveAdmin()) showAdminSec(b.dataset.sec);
+    });
+    $("settingsForm").addEventListener("input", () => { $("settingsForm").classList.add("dirty"); $("settingsReset").hidden = false; $("settingsMsg").className = "form-msg"; $("settingsMsg").textContent = "Unsaved changes"; });
+    $("settingsForm").addEventListener("change", () => { $("settingsForm").classList.add("dirty"); $("settingsReset").hidden = false; $("settingsMsg").className = "form-msg"; $("settingsMsg").textContent = "Unsaved changes"; });
+    $("settingsReset").addEventListener("click", fillSettings);
+    window.addEventListener("beforeunload", (e) => { if (unsavedAdmin()) { e.preventDefault(); e.returnValue = ""; } });
+    $("sdClose").addEventListener("click", closeSeat);
+    $("resFilter").addEventListener("submit", (e) => { e.preventDefault(); loadAdminRes(); });
+    $("rfExport").addEventListener("click", exportCsv);
+    $("settingsForm").addEventListener("submit", saveSettings);
+    $("closureForm").addEventListener("submit", addClosure);
+    $("usageForm").addEventListener("submit", loadUsage);
+    $("uAssigned").addEventListener("change", () => loadUsage());
+    // ----- dialogs: Esc to cancel, click outside to dismiss messages, keep Tab inside, restore focus -----
+    const MODALS = ["authModal", "setupModal", "pwModal", "infoModal", "modal"];   // later = on top
+    const topModal = () => MODALS.map($).filter((m) => !m.hidden).pop();
+    const FOCUSABLE = 'button:not([disabled]):not([hidden]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+    let returnFocus = null;
+    const watch = new MutationObserver(() => {
+      const open = topModal();
+      document.body.classList.toggle("modal-open", !!open);
+      if (open && !open.contains(document.activeElement)) {
+        if (!returnFocus) returnFocus = document.activeElement;
+        setTimeout(() => {   // dialogs that pick their own field keep it; otherwise the first control
+          if (open.hidden || open.contains(document.activeElement)) return;
+          const prefer = open === $("modal") ? $("modalNo") : [...open.querySelectorAll(FOCUSABLE)].find((n) => n.offsetParent && !n.classList.contains("modal-x"));
+          prefer?.focus();
+        }, 60);
+      } else if (!open && returnFocus) {
+        if (document.contains(returnFocus) && !document.body.classList.contains("locked")) returnFocus.focus?.();
+        returnFocus = null;
+      }
+    });
+    MODALS.forEach((id) => watch.observe($(id), { attributes: true, attributeFilter: ["hidden"] }));
+    const dismiss = (m) => {
+      if (m === $("modal")) $("modalNo").click();
+      else if (m === $("infoModal")) ($("infoCancel").hidden ? $("infoOk") : $("infoCancel")).click();
+      else if (m === $("authModal")) { if (!document.body.classList.contains("locked")) m.hidden = true; }
+      else if (m === $("pwModal")) { if (!m.dataset.forced) m.hidden = true; }
+    };
+    for (const id of MODALS) {
+      // click on the dimmed background: dismisses confirmations and messages, never a half-filled form
+      let downOnBack = false;
+      $(id).addEventListener("mousedown", (e) => (downOnBack = e.target === $(id)));
+      $(id).addEventListener("click", (e) => {
+        if (e.target !== $(id) || !downOnBack) return;
+        if (id === "modal" || (id === "infoModal" && !$("infoModal").dataset.form)) dismiss($(id));
+      });
+    }
+    document.addEventListener("keydown", (e) => {
+      const m = topModal();
+      if (e.key === "Tab" && m) {
+        const items = [...m.querySelectorAll(FOCUSABLE)].filter((n) => n.offsetParent);
+        if (!items.length) return;
+        const first = items[0], last = items[items.length - 1];
+        if (e.shiftKey && (document.activeElement === first || !m.contains(document.activeElement))) { e.preventDefault(); last.focus(); }
+        else if (!e.shiftKey && (document.activeElement === last || !m.contains(document.activeElement))) { e.preventDefault(); first.focus(); }
+        return;
+      }
+      if (e.key !== "Escape") return;
+      if (e.defaultPrevented || document.querySelector(".csel-list")) return;   // an open dropdown closes first
+      if (m) { e.preventDefault(); dismiss(m); return; }
+      if (!$("userPop").hidden) { pop(false); $("userChip").focus(); return; }
+      if (state.view === "book" && state.selected && !$("bookForm").contains(document.activeElement)) closeSeat();
+    });
+  }
+
+  async function init() {
+    bind();
+    state.token = store.get("ch_token");
+    if (state.token) {
+      try { const r = await api("/api/auth/me"); state.user = r.user; }
+      catch { state.token = null; store.set("ch_token", null); }
+    }
+    setUser(state.user);
+    const cfg = await api("/api/config");
+    if (cfg.public) {
+      showGate(cfg);
+      if (state.user?.must_change) openPwModal(true);
+      return;
+    }
+    await enterApp();
+  }
+  init().catch((e) => toast("Could not load: " + e.message, false));
+})();

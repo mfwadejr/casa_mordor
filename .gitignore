@@ -1,0 +1,9 @@
+# local data and secrets never go in the repo
+data/
+*.db
+*.db-wal
+*.db-shm
+.env
+__pycache__/
+*.pyc
+.DS_Store
