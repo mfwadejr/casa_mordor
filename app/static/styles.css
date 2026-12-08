@@ -773,7 +773,8 @@ body.modal-open { overflow: hidden; }
 .sp-groups { display: flex; flex-direction: column; gap: 8px; max-height: 50vh; overflow-y: auto; }
 .sp-group-h { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin-top: 4px; }
 .where-filters { margin-bottom: 10px; align-items: flex-end; }
-.where-count { font-size: 12.5px; color: var(--muted); align-self: center; margin-left: 4px; }
+.where-count { font-size: 13px; color: var(--muted); align-self: flex-end; height: 40px; display: inline-flex; align-items: center; margin-left: 4px; white-space: nowrap; }
+.where-filters > .ghost-btn { align-self: flex-end; height: 40px; display: inline-flex; align-items: center; }
 .mini-empty { min-height: 220px; display: grid; place-content: center; text-align: center; gap: 4px; color: var(--muted); font-size: 12.5px; }
 .mini-empty b { color: var(--ink); font-size: 13.5px; }
 
