@@ -260,7 +260,10 @@
     if (it.type === "cube") return null;
     const g = el("g", { class: "ctx-item" }, parent);
     if (it.type === "room") {
-      el("rect", { class: "p-room" + (it.bookable ? " bookable" : ""), x: it.x, y: it.y, width: it.w, height: it.h }, g);
+      // a room can have its own outline (an L-shaped or offset room): points relative to its top-left corner
+      if (Array.isArray(it.poly) && it.poly.length > 2)
+        el("polygon", { class: "p-room" + (it.bookable ? " bookable" : ""), points: it.poly.map(([px, py]) => `${it.x + px},${it.y + py}`).join(" ") }, g);
+      else el("rect", { class: "p-room" + (it.bookable ? " bookable" : ""), x: it.x, y: it.y, width: it.w, height: it.h }, g);
       if (it.label) roomLabel(g, it);
       if (it.bookable) { const t = el("text", { class: "p-room-tag", x: it.x + it.w - 10, y: it.y + 20, "text-anchor": "end" }, g); t.textContent = "BOOKABLE"; }
     } else if (it.type === "corridor") {

@@ -260,6 +260,7 @@ def init_db():
         upgrade_second_floor(conn)
         bookable_conference_rooms(conn)
         fix_second_floor_t217(conn)
+        fix_second_floor_t219(conn)
 
 
 SEED_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "seed")
@@ -395,6 +396,30 @@ def fix_second_floor_t217(conn):
         a["h"] = round(b["y"] + b["h"] - a["y"], 1)
         conn.execute("UPDATE floors SET layout=? WHERE id=?", (json.dumps(L), f["id"])); fixed += 1
     conn.execute("INSERT OR REPLACE INTO settings VALUES ('second_floor_t217_v1', ?)", (json.dumps(fixed),))
+
+
+def fix_second_floor_t219(conn):
+    """One time: T219 on Second Floor is one L-shaped (offset) room, not two rooms with a line between them."""
+    if conn.execute("SELECT 1 FROM settings WHERE key='second_floor_t219_v1'").fetchone():
+        return
+    fixed = 0
+    for f in conn.execute("SELECT id, layout FROM floors WHERE plan='drawn' AND layout IS NOT NULL").fetchall():
+        try:
+            L = json.loads(f["layout"])
+        except ValueError:
+            continue
+        items = L.get("items", [])
+        top = next((i for i in items if i.get("type") == "room" and i.get("label") == "T219" and not i.get("poly")), None)
+        low = top and next((i for i in items if i.get("type") == "room" and not i.get("label")
+                            and abs(i["x"] - top["x"]) < 1 and abs(i["y"] - (top["y"] + top["h"])) < 1 and i["w"] < top["w"]), None)
+        if not low:
+            continue
+        H = round(top["h"] + low["h"], 1)
+        top["poly"] = [[0, 0], [top["w"], 0], [top["w"], top["h"]], [low["w"], top["h"]], [low["w"], H], [0, H]]
+        top["h"] = H
+        items.remove(low)
+        conn.execute("UPDATE floors SET layout=? WHERE id=?", (json.dumps(L), f["id"])); fixed += 1
+    conn.execute("INSERT OR REPLACE INTO settings VALUES ('second_floor_t219_v1', ?)", (json.dumps(fixed),))
 
 
 def seed_first_floor(conn):
@@ -1629,6 +1654,11 @@ class Handler(SimpleHTTPRequestHandler):
                     c["label"] = str(it.get("label", "")).strip()[:40]
                     if it["type"] == "room" and str(it.get("sub", "")).strip():
                         c["sub"] = str(it["sub"]).strip()[:40]
+                    if it["type"] == "room" and isinstance(it.get("poly"), list) and 3 <= len(it["poly"]) <= 40:   # L-shaped / offset rooms
+                        try:
+                            c["poly"] = [[num(pt[0]), num(pt[1])] for pt in it["poly"]]
+                        except (TypeError, ValueError, IndexError):
+                            raise ApiError(400, "Invalid room shape.")
                     if it["type"] == "room" and it.get("bookable"):   # a meeting room people can reserve
                         if not c["label"]:
                             raise ApiError(400, "A bookable room needs a name.")
