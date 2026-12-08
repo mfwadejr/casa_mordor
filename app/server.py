@@ -266,6 +266,14 @@ def location_overrides(conn, location_id):
     return {k: v for k, v in o.items() if k in PER_BUILDING}
 
 
+def canon_seat(conn, seat_id):
+    """A space id as stored. Original spaces are like T028; spaces made in the floor plan editor are like
+    S3fa9c01b2e, so ids are matched without regard to letter case and never uppercased."""
+    sid = str(seat_id or "").strip()
+    r = conn.execute("SELECT id FROM seats WHERE id=? COLLATE NOCASE", (sid,)).fetchone()
+    return r["id"] if r else sid
+
+
 def seat_location(conn, seat_id):
     r = conn.execute("SELECT f.location_id FROM seats s JOIN floors f ON f.id=s.floor_id WHERE s.id=?", (seat_id,)).fetchone()
     return r["location_id"] if r else None
@@ -583,7 +591,7 @@ def clean_shifts(v):
 def validate_booking(conn, p, user, by_admin=False, total_minutes=None, continuation=False):
     """Check a booking for `user`. by_admin: an administrator is booking it (for anyone),
     so organization restrictions, the priority window and per-person limits don't apply."""
-    seat_id = str(p.get("seat_id", "")).upper().strip()
+    seat_id = canon_seat(conn, p.get("seat_id", ""))
     name = f"{user['first_name']} {user['last_name']}".strip()
     guest = isinstance(user, dict) and user.get("guest")
     dept = (user["org"] if guest else (str(p.get("department", "")).strip() or (user["org"] or "").strip()))[:80]   # defaults to the person's organization
@@ -931,7 +939,7 @@ class Handler(SimpleHTTPRequestHandler):
                 end = end[:-2]
                 if not TIME_RE.match(end) or not TIME_RE.match(str(payload.get("start", ""))):
                     raise ApiError(400, "Please choose a start and end time.")
-                cfg = get_settings(conn, seat_location(conn, str(payload.get("seat_id", "")).upper()))
+                cfg = get_settings(conn, seat_location(conn, canon_seat(conn, payload.get("seat_id", ""))))
                 if cfg["open_hour"] != 0 or cfg["close_hour"] != 24:
                     raise ApiError(400, "Overnight bookings need the floor open around the clock. An administrator "
                                         "can set Opens at 12:00 AM and Closes at midnight in Booking rules.")
@@ -1200,11 +1208,11 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_json(200, {"seat": seat_dict(row), "cancelled": cancelled})
 
     def admin_bulk_seats(self, p):
-        ids = [str(i).upper() for i in p.get("ids", [])][:100]
         changes = {k: p[k] for k in ("status", "assigned_to", "note", "org_id") if k in p}
         if not changes:
             raise ApiError(400, "Nothing to change.")
         with _db_lock, db() as conn:
+            ids = [canon_seat(conn, i) for i in p.get("ids", [])][:100]
             plan, conflicts = self._seat_changes(conn, ids, changes)
             if conflicts and not p.get("cancel_conflicts"):
                 raise ApiError(409, f"The selected spaces have {conflicts} upcoming reservation(s).", conflicts=conflicts)
@@ -1674,8 +1682,8 @@ class Handler(SimpleHTTPRequestHandler):
         sql = "SELECT * FROM reservations WHERE day BETWEEN ? AND ?"
         args = [start.isoformat(), end.isoformat()]
         if q.get("seat"):
-            sql += " AND seat_id=?"
-            args.append(q["seat"].upper())
+            sql += " AND seat_id=? COLLATE NOCASE"
+            args.append(q["seat"].strip())
         if q.get("q"):
             sql += " AND (name LIKE ? OR email LIKE ? OR department LIKE ? OR username LIKE ?)"
             like = f"%{q['q']}%"

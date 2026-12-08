@@ -119,9 +119,9 @@
     return data;
   }
   let toastTimer;
-  function toast(msg, ok = true) {
+  function toast(msg, ok = true, ms = 3400) {
     const t = $("toast"); t.textContent = msg; t.className = "toast" + (ok ? " ok" : ""); t.hidden = false;
-    clearTimeout(toastTimer); toastTimer = setTimeout(() => (t.hidden = true), 3400);
+    clearTimeout(toastTimer); toastTimer = setTimeout(() => (t.hidden = true), ms);
   }
   function confirmBox(title, body, yes = "Confirm", no = "Keep") {
     return new Promise((resolve) => {
@@ -2392,9 +2392,13 @@
         }
         const forOther = !!body.for_user_id;
         if (!forOther) { store.set("ch_dept", body.department || ""); if (state.user) state.user.org = body.department || state.user.org; }
-        toast(`${dn(r.seat_id)} reserved${forOther ? ` for ${r.name}` : ""} · ${fmtDate(r.date, { weekday: "short", month: "short", day: "numeric" })}, ${fmt12(r.start)}–${fmt12(r.end)}${r.overnight ? " (next day)" : ""}`);
+        toast(`${dn(r.seat_id)} reserved${forOther ? ` for ${r.name}` : ""} · ${fmtDate(r.date, { weekday: "short", month: "short", day: "numeric" })}, ${fmt12(r.start)}–${fmt12(r.end)}${r.overnight ? " (next day)" : ""}`, true, 6000);
         $("fNotes").value = "";
         if (r.date !== state.date) setDate(r.date); else await refresh();
+        // done: close the panel and point at the cube that was just booked
+        closeSeat();
+        const cell = $("plan").querySelector(`.seat[data-id="${r.seat_id}"]`);
+        if (cell) { cell.classList.add("just-booked"); setTimeout(() => cell.classList.remove("just-booked"), 2400); }
       } catch (err) { msg.className = "form-msg err"; msg.textContent = err.message; }
       finally { btn.disabled = false; btn.textContent = "Reserve space"; renderSide(); if (state.selected) applySeatOrg(state.selected); renderProposal(); }
     });

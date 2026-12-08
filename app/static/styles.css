@@ -830,3 +830,6 @@ svg[data-wide="1"] .p-room-label { font-size: 24px; }
 svg[data-wide="1"] .p-corr-label { font-size: 20px; }
 svg[data-wide="1"] .seat .sid { font-size: 19px; }
 svg[data-wide="1"] .seat .stype { display: none; }
+/* the cube you just reserved pulses briefly after the panel closes */
+.seat.just-booked .cell { animation: justBooked 0.8s ease-in-out 3; }
+@keyframes justBooked { 50% { stroke: var(--navy); stroke-width: 5; filter: drop-shadow(0 0 6px rgba(31,58,95,.45)); } }
