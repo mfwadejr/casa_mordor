@@ -692,3 +692,7 @@ body.modal-open { overflow: hidden; }
 .org-note.acc-locked { background: #fdeeee; border: 1px solid #f0b4b4; color: #8a1f1f; }
 #bookForm.locked .row.two, #bookForm.locked .quick, #bookForm.locked label:has(#fNotes) { opacity: .4; pointer-events: none; }
 .pill.locked { background: #eef0f4; color: #5b6472; }
+/* floor plan legend: its own line under the title, both rows left-aligned so they line up */
+#view-book .legends { flex-basis: 100%; align-items: flex-start; }
+#view-book .legend-row { justify-content: flex-start; }
+#view-book .org-legend { justify-content: flex-start; }
