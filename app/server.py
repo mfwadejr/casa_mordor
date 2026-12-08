@@ -261,6 +261,7 @@ def init_db():
         bookable_conference_rooms(conn)
         fix_second_floor_t217(conn)
         fix_second_floor_t219(conn)
+        fix_second_floor_t219_corner(conn)
 
 
 SEED_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "seed")
@@ -420,6 +421,29 @@ def fix_second_floor_t219(conn):
         items.remove(low)
         conn.execute("UPDATE floors SET layout=? WHERE id=?", (json.dumps(L), f["id"])); fixed += 1
     conn.execute("INSERT OR REPLACE INTO settings VALUES ('second_floor_t219_v1', ?)", (json.dumps(fixed),))
+
+
+def fix_second_floor_t219_corner(conn):
+    """One time: the corner cut out of T219 is part of the corridor, so it gets the corridor colour."""
+    if conn.execute("SELECT 1 FROM settings WHERE key='second_floor_t219_corner_v1'").fetchone():
+        return
+    fixed = 0
+    for f in conn.execute("SELECT id, layout FROM floors WHERE plan='drawn' AND layout IS NOT NULL").fetchall():
+        try:
+            L = json.loads(f["layout"])
+        except ValueError:
+            continue
+        items = L.get("items", [])
+        r = next((i for i in items if i.get("type") == "room" and i.get("label") == "T219" and len(i.get("poly") or []) == 6), None)
+        if not r:
+            continue
+        cx, cy = r["x"] + r["poly"][3][0], r["y"] + r["poly"][2][1]
+        if any(i.get("type") == "corridor" and abs(i["x"] - cx) < 1 and abs(i["y"] - cy) < 1 for i in items):
+            continue
+        items.insert(0, {"type": "corridor", "label": "", "x": round(cx, 1), "y": round(cy, 1),
+                         "w": round(r["w"] - r["poly"][3][0], 1), "h": round(r["h"] - r["poly"][2][1], 1)})
+        conn.execute("UPDATE floors SET layout=? WHERE id=?", (json.dumps(L), f["id"])); fixed += 1
+    conn.execute("INSERT OR REPLACE INTO settings VALUES ('second_floor_t219_corner_v1', ?)", (json.dumps(fixed),))
 
 
 def seed_first_floor(conn):
