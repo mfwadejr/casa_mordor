@@ -180,6 +180,44 @@
             <label>Building<select id="spBld"></select></label>
             <label>Floor<select id="spFlr"></select></label>
             <span class="where-count" id="spCount"></span>
+            <span class="grow"></span>
+            <button type="button" class="ghost-btn" id="edOpen">Edit floor plan</button>
+          </div>
+          <!-- Floor plan editor -->
+          <div class="ed" id="ed" hidden>
+            <div class="ed-bar">
+              <div class="ed-grp">
+                <label class="ghost-btn sm ed-file">Upload floor image<input type="file" id="edFile" accept="image/png,image/jpeg,image/webp,image/gif" hidden></label>
+                <label class="ed-chk"><input type="checkbox" id="edShowImg"> Show image</label>
+                <input type="range" id="edOpacity" min="5" max="100" step="5" aria-label="Image opacity" title="Image opacity">
+              </div>
+              <div class="ed-grp">
+                <button type="button" class="sm-btn" id="edBlock" title="Add several cubes at once, evenly spaced">+ Block of cubes</button>
+                <button type="button" class="sm-btn" data-add="cube">+ Cube</button>
+                <button type="button" class="sm-btn" data-add="corridor">+ Corridor</button>
+                <button type="button" class="sm-btn" data-add="room">+ Room</button>
+                <button type="button" class="sm-btn" data-add="label">+ Label</button>
+              </div>
+              <div class="ed-grp" id="edSelTools">
+                <select id="edAlign" aria-label="Align"><option value="">Align…</option><option value="left">Left edges</option><option value="hcenter">Centers (vertical line)</option><option value="right">Right edges</option><option value="top">Top edges</option><option value="vcenter">Middles (horizontal line)</option><option value="bottom">Bottom edges</option></select>
+                <button type="button" class="sm-btn" id="edDistH" title="Equal gaps left to right">Space ↔</button>
+                <button type="button" class="sm-btn" id="edDistV" title="Equal gaps top to bottom">Space ↕</button>
+                <button type="button" class="sm-btn" id="edSame" title="Make all the same size as the first selected">Same size</button>
+                <button type="button" class="sm-btn" id="edFlip" title="Desk on the other wall">Flip desk</button>
+                <button type="button" class="sm-btn" id="edRet" title="Desk return on the other side">Flip return</button>
+                <button type="button" class="sm-btn danger" id="edDel">Delete</button>
+              </div>
+              <div class="ed-grp">
+                <button type="button" class="sm-btn" id="edUndo" title="Undo (Ctrl/⌘+Z)">Undo</button>
+                <label class="ed-chk">Snap<select id="edSnap"><option value="5">5</option><option value="10" selected>10</option><option value="20">20</option><option value="1">Off</option></select></label>
+                <button type="button" class="sm-btn" id="edZoomOut" aria-label="Zoom out">−</button><button type="button" class="sm-btn" id="edZoomIn" aria-label="Zoom in">+</button>
+              </div>
+            </div>
+            <div class="ed-main">
+              <div class="ed-canvas" id="edCanvas"><svg id="edSvg"></svg></div>
+              <aside class="ed-side" id="edSide"></aside>
+            </div>
+            <div class="ed-foot"><span class="form-msg" id="edMsg"></span><button type="button" class="ghost-btn" id="edCancel">Cancel</button><button type="button" class="primary-btn" id="edSave">Save floor plan</button></div>
           </div>
           <div class="bulk-bar" id="bulkBar">
             <span class="bulk-count" id="bulkCount">0 selected</span>

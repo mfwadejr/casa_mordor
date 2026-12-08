@@ -27,6 +27,8 @@ from urllib.parse import parse_qs, urlparse
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(HERE, "static")
 DB_PATH = os.environ.get("DB_PATH", os.path.join(HERE, "data", "reservations.db"))
+PLANS_DIR = os.path.join(os.path.dirname(DB_PATH), "plans")   # uploaded floor plan images
+IMAGE_TYPES = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif"}
 PORT = int(os.environ.get("PORT", "8080"))
 USER_SESSION_DAYS = 30
 PBKDF2_ITERS = 200_000
@@ -196,6 +198,11 @@ def init_db():
             # JSON list of organization ids this person may also book as a member
             conn.execute("ALTER TABLE users ADD COLUMN extra_orgs TEXT NOT NULL DEFAULT '[]'")
         conn.execute("DELETE FROM user_sessions WHERE expires < ?", (time.time(),))
+        fcols = {r["name"] for r in conn.execute("PRAGMA table_info(floors)")}
+        if "image" not in fcols:    # uploaded tracing image (file name in PLANS_DIR)
+            conn.execute("ALTER TABLE floors ADD COLUMN image TEXT")
+        if "layout" not in fcols:   # editor layout: size, cubes, rooms, corridors (JSON)
+            conn.execute("ALTER TABLE floors ADD COLUMN layout TEXT")
         lcols = {r["name"] for r in conn.execute("PRAGMA table_info(locations)")}
         if "settings" not in lcols:   # this building's rule overrides (JSON)
             conn.execute("ALTER TABLE locations ADD COLUMN settings TEXT NOT NULL DEFAULT '{}'")
@@ -443,6 +450,13 @@ def org_list(conn, with_managers=False):
     return out
 
 
+def _layout(raw):
+    try:
+        return json.loads(raw) if raw else None
+    except (ValueError, TypeError):
+        return None
+
+
 def location_list(conn):
     floors = conn.execute(
         "SELECT f.*, (SELECT COUNT(*) FROM seats s WHERE s.floor_id=f.id) AS spaces, "
@@ -451,7 +465,9 @@ def location_list(conn):
     out = []
     for loc in conn.execute("SELECT * FROM locations ORDER BY sort, name COLLATE NOCASE"):
         out.append({"id": loc["id"], "name": loc["name"], "floors": [
-            {"id": f["id"], "name": f["name"], "plan": f["plan"] or "", "spaces": f["spaces"], "bookable": f["bookable"]}
+            {"id": f["id"], "name": f["name"], "plan": f["plan"] or "", "spaces": f["spaces"], "bookable": f["bookable"],
+             "has_image": bool(f["image"]) if "image" in f.keys() else False,
+             "layout": _layout(f["layout"]) if "layout" in f.keys() else None}
             for f in floors if f["location_id"] == loc["id"]]})
     return out
 
@@ -616,9 +632,9 @@ class Handler(SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def read_json(self):
+    def read_json(self, limit=20_000):
         length = int(self.headers.get("Content-Length") or 0)
-        if length > 20_000:
+        if length > limit:
             raise ApiError(413, "Request too large.")
         try:
             return json.loads(self.rfile.read(length) or b"{}")
@@ -663,6 +679,10 @@ class Handler(SimpleHTTPRequestHandler):
             if method == "GET" and path == "/api/reservations":
                 self.require_user()
                 return self.list_range(q)
+            m = re.fullmatch(r"/api/plan-image/([0-9a-f]{12})", path)
+            if method == "GET" and m:
+                self.require_user()
+                return self.send_plan_image(m.group(1))
             if method == "GET" and path == "/api/book-for":
                 return self.book_for(self.require_user())
             if method == "GET" and path == "/api/reservations/mine":
@@ -692,7 +712,7 @@ class Handler(SimpleHTTPRequestHandler):
                 self.admin = self.require_admin()
                 if method == "PUT" and path == "/api/admin/seats/bulk":
                     return self.admin_bulk_seats(self.read_json())
-                m = re.fullmatch(r"/api/admin/seats/(T\d{3})", path)
+                m = re.fullmatch(r"/api/admin/seats/([A-Za-z0-9_-]{2,40})", path)
                 if method == "PUT" and m:
                     return self.admin_update_seat(m.group(1), self.read_json())
                 if method == "POST" and path == "/api/admin/orgs":
@@ -713,6 +733,14 @@ class Handler(SimpleHTTPRequestHandler):
                 m = re.fullmatch(r"/api/admin/locations/([0-9a-f]{12})/floors", path)
                 if m and method == "POST":
                     return self.admin_save_floor(None, {**self.read_json(), "location_id": m.group(1)})
+                m = re.fullmatch(r"/api/admin/floors/([0-9a-f]{12})/image", path)
+                if m and method == "POST":
+                    return self.admin_floor_image(m.group(1))
+                if m and method == "DELETE":
+                    return self.admin_floor_image(m.group(1), remove=True)
+                m = re.fullmatch(r"/api/admin/floors/([0-9a-f]{12})/layout", path)
+                if m and method == "PUT":
+                    return self.admin_floor_layout(m.group(1), self.read_json(limit=600_000))
                 m = re.fullmatch(r"/api/admin/floors/([0-9a-f]{12})", path)
                 if m and method == "PUT":
                     return self.admin_save_floor(m.group(1), self.read_json())
@@ -1218,6 +1246,123 @@ class Handler(SimpleHTTPRequestHandler):
             conn.execute("DELETE FROM floors WHERE id=?", (fid,))
             out = location_list(conn)
         self.send_json(200, {"locations": out})
+
+    # ----- floor plan images & layouts -----
+    def admin_floor_image(self, fid, remove=False):
+        with _db_lock, db() as conn:
+            row = conn.execute("SELECT * FROM floors WHERE id=?", (fid,)).fetchone()
+            if not row:
+                raise ApiError(404, "Floor not found.")
+            old = row["image"]
+            if remove:
+                conn.execute("UPDATE floors SET image=NULL WHERE id=?", (fid,))
+                name = None
+            else:
+                ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+                if ctype not in IMAGE_TYPES:
+                    raise ApiError(400, "Upload a PNG, JPG, WebP or GIF image of the floor.")
+                length = int(self.headers.get("Content-Length") or 0)
+                if not 0 < length <= 12_000_000:
+                    raise ApiError(413, "That image is too large (12 MB at most).")
+                data = self.rfile.read(length)
+                os.makedirs(PLANS_DIR, exist_ok=True)
+                name = f"{fid}-{secrets.token_hex(4)}.{IMAGE_TYPES[ctype]}"
+                with open(os.path.join(PLANS_DIR, name), "wb") as fh:
+                    fh.write(data)
+                conn.execute("UPDATE floors SET image=? WHERE id=?", (name, fid))
+            if old and old != name:
+                try:
+                    os.remove(os.path.join(PLANS_DIR, os.path.basename(old)))
+                except OSError:
+                    pass
+            out = location_list(conn)
+        self.send_json(200, {"locations": out})
+
+    def send_plan_image(self, fid):
+        with db() as conn:
+            row = conn.execute("SELECT image FROM floors WHERE id=?", (fid,)).fetchone()
+        path = os.path.join(PLANS_DIR, os.path.basename(row["image"])) if row and row["image"] else None
+        if not path or not os.path.exists(path):
+            raise ApiError(404, "No image for this floor.")
+        ext = path.rsplit(".", 1)[-1]
+        ctype = {v: k for k, v in IMAGE_TYPES.items()}.get(ext, "application/octet-stream")
+        with open(path, "rb") as fh:
+            body = fh.read()
+        self._responded = True
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Cache-Control", "private, max-age=3600")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def admin_floor_layout(self, fid, p):
+        """Save an editor layout. Cubes in it become the floor's spaces: new ones are created (shared),
+        renumbered ones keep their bookings, and cubes removed from the layout are deleted."""
+        try:
+            width = max(400, min(6000, int(p.get("width") or 1200)))
+            height = max(300, min(6000, int(p.get("height") or 800)))
+        except (TypeError, ValueError):
+            raise ApiError(400, "Invalid floor size.")
+        items = p.get("items")
+        if not isinstance(items, list) or len(items) > 800:
+            raise ApiError(400, "Invalid layout.")
+        num = lambda v: round(float(v), 1)
+        with _db_lock, db() as conn:
+            row = conn.execute("SELECT * FROM floors WHERE id=?", (fid,)).fetchone()
+            if not row:
+                raise ApiError(404, "Floor not found.")
+            if row["plan"] == "builtin":
+                raise ApiError(400, "This floor uses the original drawing and can't be edited here.")
+            existing = {r["id"]: r for r in conn.execute("SELECT * FROM seats WHERE floor_id=?", (fid,))}
+            clean, numbers, keep = [], set(), set()
+            for it in items:
+                if not isinstance(it, dict) or it.get("type") not in ("cube", "room", "corridor", "label"):
+                    raise ApiError(400, "Invalid layout item.")
+                try:
+                    x, y, w, h = (num(it.get(k, 0)) for k in ("x", "y", "w", "h"))
+                except (TypeError, ValueError):
+                    raise ApiError(400, "Invalid layout item.")
+                c = {"type": it["type"], "x": x, "y": y, "w": max(10, w), "h": max(10, h)}
+                if it["type"] == "cube":
+                    number = str(it.get("number", "")).strip()[:12]
+                    if not number:
+                        raise ApiError(400, "Every cube needs a number.")
+                    if number.lower() in numbers:
+                        raise ApiError(400, f"Cube number {number} is used twice on this floor.")
+                    numbers.add(number.lower())
+                    sid = it.get("seat_id") if it.get("seat_id") in existing else None
+                    c.update(number=number, desk=it.get("desk") if it.get("desk") in ("top", "bottom", "left", "right") else "top",
+                             ret=it.get("ret") if it.get("ret") in ("left", "right") else "right", seat_id=sid)
+                else:
+                    c["label"] = str(it.get("label", "")).strip()[:40]
+                clean.append(c)
+            removed = [sid for sid in existing if sid not in {c.get("seat_id") for c in clean}]
+            upcoming = conn.execute(
+                f"SELECT COUNT(*) FROM reservations WHERE day>=? AND seat_id IN ({','.join('?' * len(removed)) or 'NULL'})",
+                (today_local().isoformat(), *removed)).fetchone()[0] if removed else 0
+            if upcoming and not p.get("confirm_remove"):
+                raise ApiError(409, f"Removing {len(removed)} cube(s) would cancel {upcoming} upcoming reservation(s).",
+                               conflicts=upcoming, removed=len(removed))
+            for sid in removed:
+                conn.execute("DELETE FROM reservations WHERE seat_id=?", (sid,))
+                conn.execute("DELETE FROM seats WHERE id=?", (sid,))
+            sort0 = conn.execute("SELECT COALESCE(MAX(sort), 0) FROM seats").fetchone()[0]
+            for i, c in enumerate(clean):
+                if c["type"] != "cube":
+                    continue
+                if c["seat_id"]:
+                    conn.execute("UPDATE seats SET number=? WHERE id=?", (c["number"], c["seat_id"]))
+                else:
+                    c["seat_id"] = "S" + secrets.token_hex(5)
+                    conn.execute("INSERT INTO seats(id,type,status,assigned_to,note,sort,floor_id,number) VALUES (?,?,?,?,?,?,?,?)",
+                                 (c["seat_id"], "workstation", "shared", "", "", sort0 + i + 1, fid, c["number"]))
+            layout = {"width": width, "height": height, "items": clean,
+                      "show_image": bool(p.get("show_image")), "image_opacity": max(0.05, min(1.0, float(p.get("image_opacity") or 0.35)))}
+            conn.execute("UPDATE floors SET layout=?, plan=? WHERE id=?",
+                         (json.dumps(layout), "drawn" if any(c["type"] == "cube" for c in clean) or clean else None, fid))
+            out = location_list(conn)
+        self.send_json(200, {"locations": out, "removed": len(removed)})
 
     @staticmethod
     def _move(conn, table, rid, step, where="1=1", args=()):

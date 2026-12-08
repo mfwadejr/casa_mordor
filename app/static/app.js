@@ -57,7 +57,7 @@
   const allFloors = () => state.locations.flatMap((l) => l.floors.map((f) => ({ ...f, location: l })));
   const floorById = (id) => allFloors().find((f) => f.id === id);
   const curFloor = () => floorById(state.floorId) || allFloors()[0] || null;
-  const isDrawn = (f = curFloor()) => f?.plan === "builtin";
+  const isDrawn = (f = curFloor()) => f?.plan === "builtin" || f?.plan === "drawn";
   const whereOf = (sid) => { const f = floorById(state.seats[sid]?.floor_id); return f ? (state.locations.length > 1 ? `${f.location.name} · ${f.name}` : f.name) : ""; };
   function chooseFloor() {
     const floors = allFloors();
@@ -212,6 +212,54 @@
     svg.dataset.prefix = P;
   }
 
+  // ----- floors drawn in the editor: same look as the original drawing -----
+  function planSpacesFor(f) {
+    if (!f) return [];
+    if (f.plan === "builtin") return PLAN_SPACES;
+    return (f.layout?.items || []).filter((i) => i.type === "cube" && i.seat_id)
+      .map((i) => ({ id: i.seat_id, x: i.x, y: i.y, w: i.w, h: i.h, desk: i.desk, ret: i.ret }));
+  }
+  function drawFloor(svg, P, f) {
+    if (f?.plan === "builtin") return drawPlan(svg, P);
+    drawLayout(svg, P, f?.layout || { width: 1200, height: 800, items: [] });
+  }
+  function drawLayout(svg, P, L, { image = null, cubeLayer = true } = {}) {
+    svg.innerHTML = "";
+    const W = L.width || 1200, H = L.height || 800;
+    svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+    const defs = el("defs", {}, svg);
+    const hatch = el("pattern", { id: P + "hatch", width: 8, height: 8, patternUnits: "userSpaceOnUse", patternTransform: "rotate(45)" }, defs);
+    el("line", { x1: 0, y1: 0, x2: 0, y2: 8, stroke: "#dde2e9", "stroke-width": 3 }, hatch);
+    const oos = el("pattern", { id: P + "oos", width: 10, height: 10, patternUnits: "userSpaceOnUse", patternTransform: "rotate(45)" }, defs);
+    el("rect", { width: 10, height: 10, fill: "#f3f5f8" }, oos);
+    el("line", { x1: 0, y1: 0, x2: 0, y2: 10, stroke: "#d3d9e1", "stroke-width": 4 }, oos);
+    el("rect", { class: "p-building", x: 6, y: 6, width: W - 12, height: H - 12, style: "stroke:none" }, svg);
+    if (image) el("image", { href: image, x: 0, y: 0, width: W, height: H, preserveAspectRatio: "none", opacity: L.image_opacity ?? 0.35, class: "trace-img" }, svg);
+    const ctx = el("g", { class: "ctxLayer" }, svg);
+    for (const it of L.items || []) drawContext(ctx, it);
+    const layer = el("g", { class: "seatLayer" }, svg);
+    if (cubeLayer) for (const it of (L.items || []).filter((i) => i.type === "cube"))
+      drawSpace(layer, { id: it.seat_id || it._tmp, x: it.x, y: it.y, w: it.w, h: it.h, desk: it.desk, ret: it.ret, label: it.seat_id ? undefined : it.number });
+    el("rect", { class: "p-building", x: 6, y: 6, width: W - 12, height: H - 12, style: "fill:none;pointer-events:none" }, svg);
+    svg.dataset.prefix = P;
+  }
+  // rooms, corridors and labels
+  function drawContext(parent, it) {
+    if (it.type === "cube") return null;
+    const g = el("g", { class: "ctx-item" }, parent);
+    if (it.type === "room") {
+      el("rect", { class: "p-room", x: it.x, y: it.y, width: it.w, height: it.h }, g);
+      if (it.label) { const t = el("text", { class: "p-room-label", x: it.x + it.w / 2, y: it.y + it.h / 2 + 5, "text-anchor": "middle" }, g); t.textContent = it.label; }
+    } else if (it.type === "corridor") {
+      el("rect", { class: "p-corridor", x: it.x, y: it.y, width: it.w, height: it.h }, g);
+      const cx = it.x + it.w / 2, cy = it.y + it.h / 2, vert = it.h > it.w;
+      const t = el("text", { class: "p-corr-label", x: cx, y: cy + 4, "text-anchor": "middle", ...(vert ? { transform: `rotate(-90 ${cx} ${cy})` } : {}) }, g);
+      t.textContent = (it.label || "Corridor").toUpperCase();
+    } else if (it.type === "label") {
+      const t = el("text", { class: "p-room-label", x: it.x + it.w / 2, y: it.y + it.h / 2 + 5, "text-anchor": "middle" }, g); t.textContent = it.label || "";
+    }
+    return g;
+  }
   function drawSpace(layer, s) {
     const g = el("g", { class: s.id ? "seat na" : "seat ctx", ...(s.id ? { "data-id": s.id } : {}) }, layer);
     const { x, y, w, h } = s;
@@ -238,7 +286,7 @@
     const ty = desk === "bottom" ? y + 30 : y + h - 30;
     const tyB = desk === "bottom" ? y + 28 : y + h - 44;
     g.dataset.ty = ty; g.dataset.tyb = tyB; g.dataset.cx = cx; g.dataset.maxw = w - 28;
-    const t1 = el("text", { class: "sid", x: cx, y: ty, "text-anchor": "middle" }, g); t1.textContent = dn(s.id);
+    const t1 = el("text", { class: "sid", x: cx, y: ty, "text-anchor": "middle" }, g); t1.textContent = s.label ?? dn(s.id);
     // ★ = their organization's space (priority), 🔒 = not bookable for them; sits just right of the number
     const mk = el("g", { class: "acc-mark", style: "display:none" }, g);
     el("circle", { r: 8.5 }, mk);
@@ -351,9 +399,8 @@
   }
   // paint ★ / 🔒 and the hover reason on one plan's seats
   function paintAccess(svg, person, date, viewer = state.user) {
-    for (const s of PLAN_SPACES) {
-      if (!s.id) continue;
-      const g = svg.querySelector(`.seat[data-id="${s.id}"]`); if (!g) continue;
+    for (const g of svg.querySelectorAll(".seat[data-id]")) {
+      const s = { id: g.dataset.id };
       const a = access(person, s.id, date, viewer), mk = g.querySelector(".acc-mark");
       g.classList.remove("acc-yours", "acc-open", "acc-locked", "acc-na", "acc-mine", "acc-yours-desk");
       // assigned / out-of-service cubes can't be booked either: fade them, except a cube assigned to this person
@@ -384,15 +431,17 @@
       $("planSubtitle").textContent = `${fmtDate(state.date)} · ${f ? f.location.name + " · " + f.name : ""}`;
       return;
     }
+    const key = f.id + ":" + (f.plan === "builtin" ? "b" : JSON.stringify(f.layout || {}).length);
+    if (state.drawnKey !== key) { drawFloor($("plan"), "p", f); state.drawnKey = key; pz.base = null; zoomFit(); }
     const open = toMin(state.cfg.open), close = toMin(state.cfg.close), span = close - open;
     const closed = closedReason(state.date);
     $("closedBanner").hidden = !closed;
     $("closedBanner").textContent = closed ? `${closed}. Pick another day to reserve.` : "";
     let free = 0, partial = 0, booked = 0;
 
-    for (const s of PLAN_SPACES) {
+    for (const s of planSpacesFor(f)) {
       if (!s.id) continue;
-      const g = $("plan").querySelector(`.seat[data-id="${s.id}"]`);
+      const g = $("plan").querySelector(`.seat[data-id="${s.id}"]`); if (!g) continue;
       const seat = state.seats[s.id] || { status: "assigned", assigned_to: "" };
       paintOrg(g, seat);
       const dim = orgDim(s.id);
@@ -802,7 +851,7 @@
     if (!state.started) {
       state.started = true;
       state.rosterDays = +S().roster_days || 5;
-      drawPlan($("plan"), "p"); pz.base = null; zoomFit();
+      // the plan is drawn by renderPlan for the current floor
       let d = state.cfg.today, guard = 0;
       while (closedReason(d) && guard++ < 14) d = addDays(d, 1);
       setDate(d);
@@ -826,6 +875,7 @@
     const parts = [];
     if (rows) parts.push(`${rows} row${rows === 1 ? "" : "s"} with unsaved changes`);
     if ($("settingsForm").classList.contains("dirty") && !$("sec-settings").hidden) parts.push("unsaved booking rules");
+    if (!$("ed").hidden && ED.dirty) parts.push("an unsaved floor plan");
     return parts.join(" and ");
   }
   async function okToLeaveAdmin() {
@@ -905,6 +955,313 @@
     };
     vp.addEventListener("pointerup", end); vp.addEventListener("pointercancel", end);
     pzApply();
+  }
+
+  // =====================================================================
+  // Floor plan editor (Admin › Spaces): trace an uploaded image, place cubes,
+  // corridors, rooms and labels; everything snaps and can be aligned/spaced.
+  // =====================================================================
+  const ED = { L: null, sel: new Set(), undo: [], zoom: 1, img: null, fid: null, k: 0, drag: null, dirty: false };
+  const edKey = () => "k" + (++ED.k);
+  const edItems = () => ED.L.items;
+  const edGet = (k) => ED.L.items.find((i) => i._k === k);
+  const edSnap = (v) => { const g = +$("edSnap").value || 1; return Math.round(v / g) * g; };
+  function edPush() { ED.undo.push(JSON.stringify(ED.L)); if (ED.undo.length > 60) ED.undo.shift(); ED.dirty = true; }
+  async function edOpenFor(fid) {
+    const f = floorById(fid); if (!f || f.plan === "builtin") return;
+    ED.fid = fid; ED.sel.clear(); ED.undo = []; ED.zoom = 1; ED.dirty = false;
+    const L = JSON.parse(JSON.stringify(f.layout || { width: 1200, height: 800, items: [], show_image: true, image_opacity: 0.35 }));
+    L.items.forEach((i) => (i._k = edKey()));
+    ED.L = L;
+    if (ED.img) { URL.revokeObjectURL(ED.img); ED.img = null; }
+    if (f.has_image) {
+      try { const r = await fetch(`/api/plan-image/${fid}`, { headers: { "X-Session-Token": state.token } }); if (r.ok) ED.img = URL.createObjectURL(await r.blob()); } catch { /* no image */ }
+    }
+    $("ed").hidden = false; document.querySelector("#sec-spaces .admin-split").hidden = true; $("bulkBar").hidden = true;
+    $("edOpen").hidden = true; $("spBld").disabled = $("spFlr").disabled = true;
+    $("edShowImg").checked = L.show_image !== false; $("edOpacity").value = Math.round((L.image_opacity ?? 0.35) * 100);
+    $("edMsg").textContent = ""; $("edMsg").className = "form-msg";
+    edRender();
+  }
+  function edClose() {
+    $("ed").hidden = true; document.querySelector("#sec-spaces .admin-split").hidden = false; $("bulkBar").hidden = false;
+    $("edOpen").hidden = false; $("spBld").disabled = $("spFlr").disabled = false; ED.dirty = false;
+  }
+  function edRender() {
+    const svg = $("edSvg"), L = ED.L;
+    drawLayout(svg, "ed", { ...L, items: [] }, { image: L.show_image !== false ? ED.img : null });
+    const ctx = svg.querySelector(".ctxLayer"), seats = svg.querySelector(".seatLayer");
+    for (const it of L.items) {
+      if (it.type === "cube") {
+        drawSpace(seats, { id: it._k, x: it.x, y: it.y, w: it.w, h: it.h, desk: it.desk, ret: it.ret, label: it.number || "?" });
+        const g = seats.lastChild; g.setAttribute("class", "seat free ed-item"); g.dataset.k = it._k; g.querySelector(".stype").textContent = "";
+      } else { const g = drawContext(ctx, it); g.classList.add("ed-item"); g.dataset.k = it._k; el("rect", { class: "ed-hit", x: it.x, y: it.y, width: it.w, height: it.h }, g); }
+    }
+    // selection outlines + one resize handle when a single item is selected
+    const ov = el("g", { class: "ed-ov" }, svg);
+    for (const k of ED.sel) { const it = edGet(k); if (it) el("rect", { class: "ed-selbox", x: it.x - 3, y: it.y - 3, width: it.w + 6, height: it.h + 6, rx: 6 }, ov); }
+    if (ED.sel.size === 1) { const it = edGet([...ED.sel][0]); if (it) el("rect", { class: "ed-handle", "data-handle": "1", x: it.x + it.w - 7, y: it.y + it.h - 7, width: 14, height: 14, rx: 3 }, ov); }
+    svg.style.width = `${Math.round(100 * ED.zoom)}%`;
+    edSide();
+    const n = ED.sel.size, cubes = [...ED.sel].map(edGet).filter((i) => i?.type === "cube").length;
+    $("edDistH").disabled = $("edDistV").disabled = n < 3; $("edAlign").disabled = $("edSame").disabled = n < 2;
+    $("edFlip").disabled = $("edRet").disabled = !cubes; $("edDel").disabled = !n; $("edUndo").disabled = !ED.undo.length;
+  }
+  function edSide() {
+    const box = $("edSide"), sel = [...ED.sel].map(edGet).filter(Boolean), L = ED.L;
+    const cubes = L.items.filter((i) => i.type === "cube").length;
+    if (!sel.length) {
+      box.innerHTML = `<h4>Floor</h4>
+        <div class="ed-2"><label>Width<input type="number" data-floor="width" value="${L.width}" min="400" max="6000" step="10"></label><label>Height<input type="number" data-floor="height" value="${L.height}" min="300" max="6000" step="10"></label></div>
+        <p class="hint">${cubes} cube${cubes === 1 ? "" : "s"} on this floor.</p>
+        <h4>How to</h4>
+        <ul class="ed-tips"><li><b>Upload floor image</b> to trace over (a screenshot or CAD export).</li><li><b>+ Block of cubes</b> lays out rows evenly, numbered for you.</li><li>Drag to move; drag empty space to select several; <b>Shift</b>-click to add to a selection.</li><li>Arrow keys nudge; <b>Delete</b> removes; <b>Ctrl/⌘+D</b> duplicates; <b>Ctrl/⌘+Z</b> undoes.</li><li>Use <b>Align</b> and <b>Space ↔ / ↕</b> to tidy rows.</li></ul>`;
+      return;
+    }
+    if (sel.length > 1) {
+      const cs = sel.filter((i) => i.type === "cube");
+      box.innerHTML = `<h4>${sel.length} selected</h4>${cs.length ? `<p class="hint">Renumber the ${cs.length} selected cube${cs.length === 1 ? "" : "s"} left to right, row by row.</p>
+        <div class="ed-2"><label>Start at<input id="edRenStart" value="${esc(cs[0].number || "101")}"></label><label>Step<input id="edRenStep" type="number" value="1" min="1"></label></div>
+        <button type="button" class="sm-btn" id="edRenumber">Renumber</button>` : ""}
+        <div class="ed-2"><label>Width<input type="number" data-all="w" placeholder="mixed" step="10"></label><label>Height<input type="number" data-all="h" placeholder="mixed" step="10"></label></div>`;
+      return;
+    }
+    const it = sel[0];
+    box.innerHTML = `<h4>${{ cube: "Cube", room: "Room", corridor: "Corridor", label: "Label" }[it.type]}</h4>
+      ${it.type === "cube" ? `<label>Number<input data-prop="number" value="${esc(it.number || "")}" maxlength="12"></label>
+        <div class="ed-2"><label>Desk<select data-prop="desk"><option value="top" ${it.desk !== "bottom" ? "selected" : ""}>Top wall</option><option value="bottom" ${it.desk === "bottom" ? "selected" : ""}>Bottom wall</option></select></label>
+        <label>Return<select data-prop="ret"><option value="right" ${it.ret !== "left" ? "selected" : ""}>Right</option><option value="left" ${it.ret === "left" ? "selected" : ""}>Left</option></select></label></div>
+        ${it.seat_id ? `<p class="hint">Saved cube: renumbering keeps its bookings and settings.</p>` : `<p class="hint">New cube: it becomes bookable (shared) when you save.</p>`}`
+      : `<label>Label<input data-prop="label" value="${esc(it.label || "")}" maxlength="40" placeholder="${it.type === "corridor" ? "Corridor" : "e.g. Break room"}"></label>`}
+      <div class="ed-2"><label>X<input type="number" data-prop="x" value="${it.x}" step="5"></label><label>Y<input type="number" data-prop="y" value="${it.y}" step="5"></label></div>
+      <div class="ed-2"><label>Width<input type="number" data-prop="w" value="${it.w}" min="10" step="5"></label><label>Height<input type="number" data-prop="h" value="${it.h}" min="10" step="5"></label></div>`;
+  }
+  // a free spot for new items: below everything placed so far
+  // a free spot for new items: below what's placed, else to its right, else a clear area found by scanning
+  function edFreeSpot(w, h) {
+    const L = ED.L, items = L.items;
+    const clear = (x, y) => x >= 10 && y >= 10 && x + w <= L.width - 10 && y + h <= L.height - 10 &&
+      !items.some((i) => x < i.x + i.w + 8 && x + w + 8 > i.x && y < i.y + i.h + 8 && y + h + 8 > i.y);
+    if (!items.length) return { x: 30, y: 30 };
+    const bottom = Math.max(...items.map((i) => i.y + i.h)), right = Math.max(...items.map((i) => i.x + i.w));
+    if (clear(30, bottom + 20)) return { x: 30, y: bottom + 20 };
+    if (clear(right + 20, 30)) return { x: right + 20, y: 30 };
+    for (let y = 20; y + h < L.height; y += 20) for (let x = 20; x + w < L.width; x += 20) if (clear(x, y)) return { x, y };
+    ED.L.height += h + 30;   // no room: make the floor taller
+    return { x: 30, y: bottom + 20 };
+  }
+  function edAdd(type) {
+    edPush();
+    const size = { cube: [150, 130], corridor: [400, 50], room: [220, 160], label: [160, 30] }[type];
+    const p = edFreeSpot(...size);
+    const nums = ED.L.items.filter((i) => i.type === "cube").map((i) => parseInt(i.number, 10)).filter((n) => !isNaN(n));
+    const it = { type, x: edSnap(p.x), y: edSnap(p.y), w: size[0], h: size[1], _k: edKey() };
+    if (type === "cube") Object.assign(it, { number: String(nums.length ? Math.max(...nums) + 1 : 101), desk: "top", ret: "right" });
+    if (type === "corridor") it.label = "Corridor";
+    if (type === "room") it.label = "Room";
+    if (type === "label") it.label = "Label";
+    ED.L.items.push(it); ED.sel = new Set([it._k]); edRender();
+  }
+  async function edAddBlock() {
+    const nums = ED.L.items.filter((i) => i.type === "cube").map((i) => parseInt(i.number, 10)).filter((n) => !isNaN(n));
+    const html = `<form class="ed-block"><div class="ed-2"><label>Rows<input id="ebRows" type="number" value="2" min="1" max="20"></label><label>Cubes per row<input id="ebCols" type="number" value="3" min="1" max="30"></label></div>
+      <div class="ed-2"><label>Cube width<input id="ebW" type="number" value="150" min="60" step="10"></label><label>Cube height<input id="ebH" type="number" value="130" min="60" step="10"></label></div>
+      <div class="ed-2"><label>Gap between cubes<input id="ebGap" type="number" value="6" min="0" step="2"></label><label>First number<input id="ebStart" value="${nums.length ? Math.max(...nums) + 1 : 101}"></label></div>
+      <label class="check"><input type="checkbox" id="ebPairs" checked> Back-to-back rows (desks alternate top / bottom)</label>
+      <label class="check"><input type="checkbox" id="ebCorr" checked> Add a corridor after every second row</label>
+      <div class="form-msg" id="ebMsg"></div><button type="submit" hidden></button></form>`;
+    let spec = null;
+    const ok = await openDialog({ title: "Add a block of cubes", html, ok: "Add cubes", cancel: "Cancel", isForm: true, onOk: async () => {
+      const v = (id) => +$(id).value;
+      if (!(v("ebRows") >= 1 && v("ebCols") >= 1 && v("ebW") >= 60 && v("ebH") >= 60)) { $("ebMsg").className = "form-msg err"; $("ebMsg").textContent = "Check the numbers."; throw new Error(); }
+      spec = { rows: v("ebRows"), cols: v("ebCols"), w: v("ebW"), h: v("ebH"), gap: v("ebGap"), start: $("ebStart").value.trim() || "101", pairs: $("ebPairs").checked, corr: $("ebCorr").checked };
+    } });
+    if (!ok || !spec) return;
+    edPush();
+    const corrH = 50, totalH = spec.rows * spec.h + (spec.rows - 1) * spec.gap + (spec.corr ? Math.floor((spec.rows - 1) / 2) * (corrH - spec.gap) : 0);
+    const p = edFreeSpot(spec.cols * (spec.w + spec.gap), totalH);
+    const startNum = parseInt(spec.start, 10), prefix = isNaN(startNum) ? spec.start : "";
+    const width = String(spec.start).length;
+    let y = edSnap(p.y), n = 0; const added = [];
+    for (let r = 0; r < spec.rows; r++) {
+      for (let c = 0; c < spec.cols; c++) {
+        const numStr = isNaN(startNum) ? `${prefix}${n + 1}` : String(startNum + n).padStart(width, "0");
+        const it = { type: "cube", x: edSnap(p.x) + c * (spec.w + spec.gap), y, w: spec.w, h: spec.h, number: numStr,
+          desk: spec.pairs && r % 2 === 1 ? "bottom" : "top", ret: "right", _k: edKey() };
+        ED.L.items.push(it); added.push(it._k); n++;
+      }
+      y += spec.h + spec.gap;
+      if (spec.corr && r % 2 === 1 && r < spec.rows - 1) {
+        const cw = spec.cols * spec.w + (spec.cols - 1) * spec.gap;
+        const it = { type: "corridor", label: "Corridor", x: edSnap(p.x), y: y - spec.gap + 4, w: cw, h: corrH - 8, _k: edKey() };
+        ED.L.items.push(it); added.push(it._k); y += corrH - spec.gap;
+      }
+    }
+    // grow the floor if the block doesn't fit
+    ED.L.height = Math.max(ED.L.height, y + 20); ED.L.width = Math.max(ED.L.width, edSnap(p.x) + spec.cols * (spec.w + spec.gap) + 20);
+    ED.sel = new Set(added); edRender();
+  }
+  function edAlign(how) {
+    const sel = [...ED.sel].map(edGet).filter(Boolean); if (sel.length < 2) return;
+    edPush();
+    const L = Math.min(...sel.map((i) => i.x)), R = Math.max(...sel.map((i) => i.x + i.w)), T = Math.min(...sel.map((i) => i.y)), B = Math.max(...sel.map((i) => i.y + i.h));
+    for (const i of sel) {
+      if (how === "left") i.x = L; else if (how === "right") i.x = R - i.w; else if (how === "hcenter") i.x = Math.round((L + R) / 2 - i.w / 2);
+      else if (how === "top") i.y = T; else if (how === "bottom") i.y = B - i.h; else if (how === "vcenter") i.y = Math.round((T + B) / 2 - i.h / 2);
+    }
+    edRender();
+  }
+  function edDistribute(axis) {
+    const sel = [...ED.sel].map(edGet).filter(Boolean); if (sel.length < 3) return;
+    edPush();
+    const pos = axis === "x" ? "x" : "y", size = axis === "x" ? "w" : "h";
+    sel.sort((a, b) => a[pos] - b[pos]);
+    const start = sel[0][pos], end = sel[sel.length - 1][pos] + sel[sel.length - 1][size];
+    const gap = (end - start - sel.reduce((s, i) => s + i[size], 0)) / (sel.length - 1);
+    let cur = start; for (const i of sel) { i[pos] = Math.round(cur); cur += i[size] + gap; }
+    edRender();
+  }
+  function edEach(fn) { const sel = [...ED.sel].map(edGet).filter(Boolean); if (!sel.length) return; edPush(); sel.forEach(fn); edRender(); }
+  function edRenumber() {
+    const cs = [...ED.sel].map(edGet).filter((i) => i?.type === "cube"); if (!cs.length) return;
+    const start = $("edRenStart").value.trim(), step = Math.max(1, +$("edRenStep").value || 1), base = parseInt(start, 10);
+    if (isNaN(base)) return toast("Start with a number, e.g. 101", false);
+    edPush();
+    // row by row (cubes whose tops are within half a cube are one row), then left to right
+    cs.sort((a, b) => (Math.abs(a.y - b.y) < a.h / 2 ? a.x - b.x : a.y - b.y));
+    cs.forEach((c, i) => (c.number = String(base + i * step).padStart(start.length, "0")));
+    edRender();
+  }
+  // pointer interactions on the canvas (in drawing units)
+  function edPt(e) { const svg = $("edSvg"), pt = svg.createSVGPoint(); pt.x = e.clientX; pt.y = e.clientY; return pt.matrixTransform(svg.getScreenCTM().inverse()); }
+  function edWire() {
+    const svg = $("edSvg");
+    svg.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      const p = edPt(e), handle = e.target.closest("[data-handle]"), item = e.target.closest(".ed-item");
+      if (handle) { const it = edGet([...ED.sel][0]); edPush(); ED.drag = { mode: "resize", it, p0: p, w0: it.w, h0: it.h }; }
+      else if (item) {
+        const k = item.dataset.k;
+        if (e.shiftKey) { ED.sel.has(k) ? ED.sel.delete(k) : ED.sel.add(k); edRender(); return; }
+        if (!ED.sel.has(k)) ED.sel = new Set([k]);
+        edPush();
+        ED.drag = { mode: "move", p0: p, start: [...ED.sel].map((kk) => { const it = edGet(kk); return [it, it.x, it.y]; }), moved: false };
+      } else { ED.drag = { mode: "marquee", p0: p, add: e.shiftKey }; }
+      svg.setPointerCapture(e.pointerId);
+      if (ED.drag.mode !== "marquee") edRender();
+    });
+    svg.addEventListener("pointermove", (e) => {
+      const d = ED.drag; if (!d) return;
+      const p = edPt(e), dx = p.x - d.p0.x, dy = p.y - d.p0.y;
+      if (d.mode === "move") {
+        if (!d.moved && Math.hypot(dx, dy) < 3) return;
+        d.moved = true;
+        // keep the whole selection inside the floor
+        const minX = Math.min(...d.start.map(([, x0]) => x0)), minY = Math.min(...d.start.map(([, , y0]) => y0));
+        const maxX = Math.max(...d.start.map(([it, x0]) => x0 + it.w)), maxY = Math.max(...d.start.map(([it, , y0]) => y0 + it.h));
+        const cdx = Math.max(-minX, Math.min(ED.L.width - maxX, dx)), cdy = Math.max(-minY, Math.min(ED.L.height - maxY, dy));
+        for (const [it, x0, y0] of d.start) { it.x = Math.max(0, edSnap(x0 + cdx)); it.y = Math.max(0, edSnap(y0 + cdy)); }
+        edRender();
+      } else if (d.mode === "resize") {
+        d.it.w = Math.max(20, edSnap(d.w0 + dx)); d.it.h = Math.max(20, edSnap(d.h0 + dy)); edRender();
+      } else if (d.mode === "marquee") {
+        let r = $("edSvg").querySelector(".ed-marquee");
+        if (!r) r = el("rect", { class: "ed-marquee" }, $("edSvg"));
+        const x = Math.min(p.x, d.p0.x), y = Math.min(p.y, d.p0.y);
+        r.setAttribute("x", x); r.setAttribute("y", y); r.setAttribute("width", Math.abs(dx)); r.setAttribute("height", Math.abs(dy));
+        d.box = { x, y, w: Math.abs(dx), h: Math.abs(dy) };
+      }
+    });
+    const up = () => {
+      const d = ED.drag; ED.drag = null; if (!d) return;
+      if (d.mode === "move" && !d.moved) ED.undo.pop();   // a plain click isn't a change
+      if (d.mode === "marquee") {
+        if (!d.add) ED.sel.clear();
+        if (d.box && d.box.w > 4) for (const it of ED.L.items) if (it.x < d.box.x + d.box.w && it.x + it.w > d.box.x && it.y < d.box.y + d.box.h && it.y + it.h > d.box.y) ED.sel.add(it._k);
+      }
+      edRender();
+    };
+    svg.addEventListener("pointerup", up); svg.addEventListener("pointercancel", up);
+    // side panel edits
+    $("edSide").addEventListener("change", (e) => {
+      const t = e.target, sel = [...ED.sel].map(edGet).filter(Boolean);
+      if (t.dataset.floor) { edPush(); ED.L[t.dataset.floor] = Math.max(+t.min, Math.min(+t.max, +t.value || 0)); return edRender(); }
+      if (t.dataset.all && t.value) { edPush(); sel.forEach((i) => (i[t.dataset.all] = Math.max(20, +t.value))); return edRender(); }
+      if (t.dataset.prop && sel.length === 1) {
+        edPush(); const it = sel[0], k = t.dataset.prop;
+        it[k] = ["x", "y", "w", "h"].includes(k) ? Math.max(k === "w" || k === "h" ? 10 : 0, +t.value || 0) : t.value.trim();
+        it.x = Math.min(it.x, ED.L.width - it.w); it.y = Math.min(it.y, ED.L.height - it.h);
+        edRender();
+      }
+    });
+    $("edSide").addEventListener("click", (e) => { if (e.target.id === "edRenumber") edRenumber(); });
+    // keyboard while the editor is open (not while typing in a field)
+    document.addEventListener("keydown", (e) => {
+      if ($("ed").hidden || state.view !== "admin" || e.target.closest("input, select, textarea") || !$("infoModal").hidden || !$("modal").hidden) return;
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod && e.key.toLowerCase() === "z") { e.preventDefault(); if (ED.undo.length) { ED.L = JSON.parse(ED.undo.pop()); ED.sel = new Set([...ED.sel].filter(edGet)); edRender(); } return; }
+      if (mod && e.key.toLowerCase() === "d") {
+        e.preventDefault(); const sel = [...ED.sel].map(edGet).filter(Boolean); if (!sel.length) return; edPush();
+        const nums = ED.L.items.filter((i) => i.type === "cube").map((i) => parseInt(i.number, 10)).filter((n) => !isNaN(n)); let next = nums.length ? Math.max(...nums) + 1 : 101;
+        ED.sel = new Set(sel.map((i) => { const c = { ...i, x: i.x + 20, y: i.y + 20, _k: edKey() }; delete c.seat_id; if (c.type === "cube") c.number = String(next++); ED.L.items.push(c); return c._k; }));
+        return edRender();
+      }
+      if ((e.key === "Delete" || e.key === "Backspace") && ED.sel.size) { e.preventDefault(); $("edDel").click(); return; }
+      const step = e.shiftKey ? 1 : (+$("edSnap").value || 1);
+      const mv = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[e.key];
+      if (mv && ED.sel.size) { e.preventDefault(); edEach((i) => { i.x += mv[0]; i.y += mv[1]; }); }
+    });
+    // toolbar
+    document.querySelectorAll("[data-add]").forEach((b) => b.addEventListener("click", () => edAdd(b.dataset.add)));
+    $("edBlock").addEventListener("click", edAddBlock);
+    $("edAlign").addEventListener("change", (e) => { edAlign(e.target.value); e.target.value = ""; });
+    $("edDistH").addEventListener("click", () => edDistribute("x"));
+    $("edDistV").addEventListener("click", () => edDistribute("y"));
+    $("edSame").addEventListener("click", () => { const first = edGet([...ED.sel][0]); edEach((i) => { i.w = first.w; i.h = first.h; }); });
+    $("edFlip").addEventListener("click", () => edEach((i) => { if (i.type === "cube") i.desk = i.desk === "bottom" ? "top" : "bottom"; }));
+    $("edRet").addEventListener("click", () => edEach((i) => { if (i.type === "cube") i.ret = i.ret === "left" ? "right" : "left"; }));
+    $("edDel").addEventListener("click", () => { if (!ED.sel.size) return; edPush(); ED.L.items = ED.L.items.filter((i) => !ED.sel.has(i._k)); ED.sel.clear(); edRender(); });
+    $("edUndo").addEventListener("click", () => { if (!ED.undo.length) return; ED.L = JSON.parse(ED.undo.pop()); ED.sel = new Set([...ED.sel].filter(edGet)); edRender(); });
+    $("edZoomIn").addEventListener("click", () => { ED.zoom = Math.min(4, ED.zoom * 1.25); edRender(); });
+    $("edZoomOut").addEventListener("click", () => { ED.zoom = Math.max(0.5, ED.zoom / 1.25); edRender(); });
+    $("edShowImg").addEventListener("change", (e) => { edPush(); ED.L.show_image = e.target.checked; edRender(); });
+    $("edOpacity").addEventListener("input", (e) => { ED.L.image_opacity = +e.target.value / 100; ED.dirty = true; const im = $("edSvg").querySelector(".trace-img"); if (im) im.setAttribute("opacity", ED.L.image_opacity); });
+    $("edFile").addEventListener("change", async (e) => {
+      const file = e.target.files[0]; e.target.value = ""; if (!file) return;
+      try {
+        const r = await fetch(`/api/admin/floors/${ED.fid}/image`, { method: "POST", headers: { "Content-Type": file.type, "X-Session-Token": state.token }, body: file });
+        const data = await r.json().catch(() => ({})); if (!r.ok) throw new Error(data.error || "Upload failed");
+        state.cfg.locations = state.locations = data.locations;
+        if (ED.img) URL.revokeObjectURL(ED.img);
+        ED.img = URL.createObjectURL(file);
+        // match the drawing to the image's shape while the floor is still empty
+        const im = new Image(); im.onload = () => { if (!ED.L.items.length && im.width) { ED.L.width = 1200; ED.L.height = Math.round(1200 * im.height / im.width / 10) * 10; } ED.L.show_image = true; $("edShowImg").checked = true; edRender(); };
+        im.src = ED.img; toast("Floor image uploaded");
+      } catch (er) { toast(er.message, false); }
+    });
+    $("edCancel").addEventListener("click", async () => {
+      if (ED.dirty && !(await confirmBox("Discard your changes?", "The floor plan goes back to how it was last saved.", "Discard changes", "Keep editing"))) return;
+      edClose();
+    });
+    $("edSave").addEventListener("click", () => edSave());
+    $("edOpen").addEventListener("click", () => edOpenFor(state.spFloor));
+  }
+  async function edSave(confirmRemove = false) {
+    const L = ED.L;
+    const body = { width: L.width, height: L.height, show_image: L.show_image !== false, image_opacity: L.image_opacity ?? 0.35, confirm_remove: confirmRemove,
+      items: L.items.map(({ _k, ...rest }) => rest) };
+    const msg = $("edMsg");
+    try {
+      const r = await api(`/api/admin/floors/${ED.fid}/layout`, { method: "PUT", body: JSON.stringify(body) });
+      ED.dirty = false; toast(`Floor plan saved${r.removed ? ` · ${r.removed} cube(s) removed` : ""}`);
+      edClose(); await reloadConfig(); renderSpaces(); refresh();
+    } catch (err) {
+      if (err.status === 409 && err.data?.conflicts && !confirmRemove) {
+        if (await confirmBox("Cancel those bookings?", `${err.message} People aren't notified automatically.`, "Remove and cancel", "Go back")) return edSave(true);
+        return;
+      }
+      msg.className = "form-msg err"; msg.textContent = err.message;
+    }
   }
 
   // ----- Building / Floor filter used across Admin pages -----
@@ -1018,6 +1375,9 @@
     const ids = seatsIn(null, sw.floor());
     const fl = floorById(sw.floor());
     $("spCount").textContent = fl ? `${ids.length} space${ids.length === 1 ? "" : "s"} on ${fl.name}` : "";
+    $("edOpen").disabled = !fl || fl.plan === "builtin";
+    $("edOpen").title = fl?.plan === "builtin" ? "This floor uses the original drawing" : "";
+    $("edOpen").textContent = fl && fl.plan !== "builtin" && fl.layout?.items?.length ? "Edit floor plan" : "Set up floor plan";
     const tb = $("spacesTbl").querySelector("tbody");
     tb.innerHTML = ids.map(spaceRowHtml).join("");
     tb.querySelectorAll("tr").forEach(wireSpaceRow);
@@ -1104,7 +1464,7 @@
       const on = state.sel.has(tr.dataset.id);
       tr.classList.toggle("hl", on); tr.querySelector("[data-pick]").checked = on;
     });
-    const n = state.sel.size, total = PLAN_SPACES.filter((s) => s.id).length;
+    const n = state.sel.size, total = seatsIn(null, state.spFloor).length;
     $("selAll").checked = n === total; $("selAll").indeterminate = n > 0 && n < total;
     $("bulkCount").textContent = n ? `${n} selected` : "Select spaces to change several at once";
     $("bulkBar").classList.toggle("active", n > 0);
@@ -1151,17 +1511,19 @@
     const svg = $("miniPlan"), drawn = isDrawn(floorById(state.spFloor));
     svg.style.display = drawn ? "" : "none"; $("miniEmpty").hidden = drawn;
     if (!drawn) return;
-    if (!svg.firstChild) {
-      drawPlan(svg, "m");
+    const mf = floorById(state.spFloor), mkey = mf.id + ":" + (mf.plan === "builtin" ? "b" : JSON.stringify(mf.layout || {}).length);
+    if (svg.dataset.key !== mkey) { drawFloor(svg, "m", mf); svg.dataset.key = mkey; }
+    if (!svg.dataset.wired) {
+      svg.dataset.wired = "1";
       svg.addEventListener("click", (e) => {
         const g = e.target.closest(".seat[data-id]"); if (!g) return;
         togglePick(g.dataset.id);
         document.querySelector(`#spacesTbl tr[data-id="${g.dataset.id}"]`)?.scrollIntoView({ behavior: "smooth", block: "nearest" });
       });
     }
-    for (const s of PLAN_SPACES) {
+    for (const s of planSpacesFor(mf)) {
       if (!s.id) continue;
-      const g = svg.querySelector(`.seat[data-id="${s.id}"]`), seat = state.seats[s.id];
+      const g = svg.querySelector(`.seat[data-id="${s.id}"]`), seat = state.seats[s.id]; if (!g || !seat) continue;
       if (seat.status === "shared") {
         g.querySelector(".cell").style.fill = "";
         g.setAttribute("class", "seat free"); g.querySelector(".stype").textContent = "Shared";
@@ -2035,6 +2397,7 @@
     });
     $("orgForm").addEventListener("submit", addOrg);
     $("locForm").addEventListener("submit", addLocation);
+    edWire();
     // location / floor picker
     const setFloor = (fid) => {
       if (!fid || fid === state.floorId) return;
@@ -2046,7 +2409,7 @@
     $("floorSel").addEventListener("change", (e) => setFloor(e.target.value));
     $("locSel").addEventListener("change", (e) => { const l = state.locations.find((x) => x.id === e.target.value); if (l?.floors[0]) setFloor((l.floors.find((f) => f.plan) || l.floors[0]).id); });
     $("selAll").addEventListener("change", (e) => {
-      PLAN_SPACES.filter((p) => p.id).forEach((p) => (e.target.checked ? state.sel.add(p.id) : state.sel.delete(p.id)));
+      seatsIn(null, state.spFloor).forEach((id) => (e.target.checked ? state.sel.add(id) : state.sel.delete(id)));
       syncPicks();
     });
     $("bulkClear").addEventListener("click", () => { state.sel.clear(); syncPicks(); });
