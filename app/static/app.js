@@ -75,7 +75,7 @@
     const many = state.locations.length > 1;
     $("locSel").hidden = !many; $("locName").hidden = many;
     const wrap = $("locSel").closest(".csel"); if (wrap) wrap.hidden = !many;   // the themed dropdown wrapper
-    $("whereLbl").textContent = many ? "Location · floor" : "Floor";
+    $("whereLbl").textContent = "Building · floor";
     $("locSel").innerHTML = state.locations.map((l) => `<option value="${l.id}">${esc(l.name)}</option>`).join("");
     $("locSel").value = f.location.id;
     $("locName").textContent = f.location.name;
