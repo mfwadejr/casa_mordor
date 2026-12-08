@@ -235,14 +235,15 @@ def init_db():
             conn.execute("INSERT INTO floors (id, location_id, name, sort, plan) VALUES (?,?,?,?,?)", (secrets.token_hex(6), lid, "Floor 2", 2, "builtin"))
         builtin = conn.execute("SELECT id FROM floors WHERE plan='builtin' ORDER BY sort LIMIT 1").fetchone()
         bf = builtin["id"] if builtin else None
-        for i, sid in enumerate(ALL_SPACES):
+        for i, sid in enumerate(ALL_SPACES if bf else []):
             conn.execute(
                 "INSERT OR IGNORE INTO seats(id,type,status,assigned_to,note,sort,floor_id,number) VALUES (?,?,?,?,?,?,?,?)",
                 (sid, "office" if sid in OFFICES else "workstation",
                  "shared" if sid in INITIAL_SHARED else "assigned", "", "", i, bf, sid[1:]),
             )
         conn.execute("UPDATE seats SET type='workstation' WHERE type='office'")
-        conn.execute("UPDATE seats SET floor_id=? WHERE floor_id IS NULL", (bf,))
+        if bf:
+            conn.execute("UPDATE seats SET floor_id=? WHERE floor_id IS NULL", (bf,))
         conn.execute("UPDATE seats SET number=substr(id, 2) WHERE number IS NULL OR number=''")
         # drop spaces no longer on the original drawing (and their bookings); other floors are untouched
         if bf:
@@ -256,6 +257,7 @@ def init_db():
             conn.execute("INSERT OR IGNORE INTO settings VALUES (?,?)", (k, json.dumps(v)))
         seed_first_floor(conn)
         fix_first_floor_desks(conn)
+        upgrade_second_floor(conn)
 
 
 SEED_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "seed")
@@ -289,6 +291,56 @@ def fix_first_floor_desks(conn):
         if n:
             conn.execute("UPDATE floors SET layout=? WHERE id=?", (json.dumps(L), f["id"])); fixed += n
     conn.execute("INSERT OR REPLACE INTO settings VALUES ('first_floor_desks_v2', ?)", (json.dumps(fixed),))
+
+
+def _save_seed_image(fid, name):
+    try:
+        with open(os.path.join(SEED_DIR, name), "rb") as fh:
+            png = fh.read()
+        os.makedirs(PLANS_DIR, exist_ok=True)
+        image = f"{fid}-{secrets.token_hex(4)}.png"
+        with open(os.path.join(PLANS_DIR, image), "wb") as fh:
+            fh.write(png)
+        return image
+    except OSError:
+        return None
+
+
+def upgrade_second_floor(conn):
+    """One time: replace the original drawing of Floor 2 with the full traced plan (seed/second_floor.json).
+    Spaces already on the floor are matched by number, so they keep their id, bookings, organization and status;
+    the rest of the floor's cubes are added as shared spaces. Other floors are not touched."""
+    if conn.execute("SELECT 1 FROM settings WHERE key='second_floor_v1'").fetchone():
+        return
+    done = lambda why: conn.execute("INSERT OR REPLACE INTO settings VALUES ('second_floor_v1', ?)", (json.dumps(why),))
+    try:
+        data = json.load(open(os.path.join(SEED_DIR, "second_floor.json")))
+    except (OSError, ValueError):
+        return done("no seed file")
+    bf = conn.execute("SELECT * FROM floors WHERE plan='builtin' ORDER BY sort LIMIT 1").fetchone()
+    if not bf:
+        return done("no original drawing")
+    fid = bf["id"]
+    have = {str(r["number"]).lower(): r["id"] for r in conn.execute("SELECT id, number FROM seats WHERE floor_id=?", (fid,))}
+    sort0 = conn.execute("SELECT COALESCE(MAX(sort), 0) FROM seats").fetchone()[0]
+    L, items, kept = data["layout"], [], 0
+    for i, it in enumerate(L["items"]):
+        it = dict(it)
+        if it["type"] == "cube":
+            sid = have.pop(str(it["number"]).lower(), None)
+            if sid:
+                kept += 1
+            else:
+                sid = "S" + secrets.token_hex(5)
+                conn.execute("INSERT INTO seats(id,type,status,assigned_to,note,sort,floor_id,number) VALUES (?,?,?,?,?,?,?,?)",
+                             (sid, "workstation", "shared", "", "", sort0 + i + 1, fid, it["number"]))
+            it["seat_id"] = sid
+        items.append(it)
+    layout = {"width": L["width"], "height": L["height"], "items": items, "outline": L.get("outline") or [],
+              "show_image": bool(L.get("show_image", True)), "image_opacity": float(L.get("image_opacity") or 0.35)}
+    conn.execute("UPDATE floors SET layout=?, plan='drawn', image=? WHERE id=?",
+                 (json.dumps(layout), _save_seed_image(fid, "second_floor.png"), fid))
+    done(f"kept {kept}, added {sum(1 for i in items if i['type'] == 'cube') - kept}, not on new plan: {sorted(have)}")
 
 
 def seed_first_floor(conn):
@@ -1502,7 +1554,7 @@ class Handler(SimpleHTTPRequestHandler):
                     numbers.add(number.lower())
                     sid = it.get("seat_id") if it.get("seat_id") in existing else None
                     c.update(number=number, desk=it.get("desk") if it.get("desk") in ("top", "bottom", "left", "right") else "top",
-                             ret=it.get("ret") if it.get("ret") in ("left", "right", "both") else "right", seat_id=sid)
+                             ret=it.get("ret") if it.get("ret") in ("left", "right", "both", "top", "bottom") else "right", seat_id=sid)
                 else:
                     c["label"] = str(it.get("label", "")).strip()[:40]
                     if it["type"] == "room" and str(it.get("sub", "")).strip():

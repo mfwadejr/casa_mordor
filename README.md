@@ -170,3 +170,7 @@ In the floor plan editor, **Export** downloads the floor as a `.floorplan.json` 
 ### Built-in First Floor
 
 On first start of this version, the traced First Floor plan (`app/seed/`) is added to the building that has the original drawing: it fills that building's empty "Floor 1" (or adds one) with 25 bookable cubicles (001–024, 131-001), the rooms, and a tracing image. It runs once and never touches a floor that already has a plan.
+
+### Full Second Floor
+
+On first start of this version, Floor 2's original drawing (14 spaces) is replaced by the full traced plan (`app/seed/second_floor.json`): cubes 001–048, offices 049 and 050, all rooms and corridors. Spaces already on the floor are matched by number and keep their bookings, organization, status and assignment. Desks can now sit on the left or right wall (Floor 2 style) as well as the top or bottom; the floor plan editor offers all four.

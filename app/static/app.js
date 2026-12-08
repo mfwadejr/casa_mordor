@@ -220,6 +220,8 @@
     return (f.layout?.items || []).filter((i) => i.type === "cube" && i.seat_id)
       .map((i) => ({ id: i.seat_id, x: i.x, y: i.y, w: i.w, h: i.h, desk: i.desk, ret: i.ret }));
   }
+  // the floor shown in a user's "what they can book" preview: the floor in view, else any floor with a plan
+  const previewFloor = () => (isDrawn() ? curFloor() : allFloors().find((f) => isDrawn(f))) || null;
   function drawFloor(svg, P, f) {
     if (f?.plan === "builtin") return drawPlan(svg, P);
     drawLayout(svg, P, f?.layout || { width: 1200, height: 800, items: [] });
@@ -287,6 +289,7 @@
     // 64-unit return on the left/right side, monitor bar, chair facing the desk.
     // ret: which side the return is on; "both" makes a U-shaped desk
     const desk = s.desk || "top", ret = s.ret || "right";
+    if (desk === "left" || desk === "right") return drawSideDesk(g, s);
     const rxs = ret === "both" ? [x + 12, x + w - 28] : [ret === "right" ? x + w - 28 : x + 12];
     const cx = x + w / 2 + (ret === "right" ? -6 : ret === "left" ? 6 : 0);
     // a U-shape has a return on both sides of the number, so its returns are shorter to keep the number clear
@@ -302,11 +305,31 @@
       el("rect", { class: "desk", x: x + w / 2 - 18, y: y + 15, width: 36, height: 4, rx: 1 }, g);
       chair(g, cx, y + 44);
     }
+    seatLabels(g, s, cx, desk === "bottom" ? y + 30 : ret === "both" ? Math.min(y + h - 10, Math.max(y + h - 30, y + 78)) : y + h - 30,
+      desk === "bottom" ? y + 28 : y + h - 44);
+  }
+  // Desk on the left or right wall (as in Floor 2's drawing): return along the top or bottom ("both" = U-shape),
+  // chair facing the desk, number on the open side below the chair.
+  function drawSideDesk(g, s) {
+    const { x, y, w, h } = s, left = s.desk === "left";
+    const ret = ["top", "bottom", "both"].includes(s.ret) ? s.ret : "top";
+    const dx = left ? x + 12 : x + w - 28;                 // work surface along the wall
+    el("rect", { class: "desk", x: dx, y: y + 12, width: 16, height: h - 24, rx: 2 }, g);
+    const rl = Math.min(64, w - 30), rx = left ? x + 12 : x + w - 12 - rl;
+    for (const ry of ret === "both" ? [y + 12, y + h - 28] : [ret === "bottom" ? y + h - 28 : y + 12])
+      el("rect", { class: "desk", x: rx, y: ry, width: rl, height: 16, rx: 2 }, g);
+    el("rect", { class: "desk", x: left ? x + 15 : x + w - 19, y: y + h / 2 - 18, width: 4, height: 36, rx: 1 }, g);   // monitor
+    const ccx = left ? x + 44 : x + w - 44, ccy = ret === "bottom" ? y + h - 48 : y + 48;
+    el("rect", { class: "chair", x: ccx - 10, y: ccy - 11, width: 20, height: 22, rx: 6 }, g);
+    el("rect", { class: "chair", x: left ? ccx + 10 : ccx - 15, y: ccy - 13, width: 5, height: 26, rx: 2.5 }, g);
+    const cx = x + w / 2 + (left ? 8 : -8);
+    seatLabels(g, s, cx, ret === "bottom" ? y + 30 : y + h - 12, ret === "bottom" ? y + 26 : y + h - 36);
+  }
+  function seatLabels(g, s, cx, ty, tyB) {
+    const { w } = s;
     if (!s.id) return;
     // labels sit on the open side; they move up a little when an organization badge is shown
     // U-shape: the number sits below the chair, on the open floor of the cube
-    const ty = desk === "bottom" ? y + 30 : ret === "both" ? Math.min(y + h - 10, Math.max(y + h - 30, y + 78)) : y + h - 30;
-    const tyB = desk === "bottom" ? y + 28 : y + h - 44;
     g.dataset.ty = ty; g.dataset.tyb = tyB; g.dataset.cx = cx; g.dataset.maxw = w - 28;
     const t1 = el("text", { class: "sid", x: cx, y: ty, "text-anchor": "middle" }, g); t1.textContent = s.label ?? dn(s.id);
     // ★ = their organization's space (priority), 🔒 = not bookable for them; sits just right of the number
@@ -1082,8 +1105,9 @@
     const it = sel[0];
     box.innerHTML = `<h4>${{ cube: "Cube", room: "Room", corridor: "Corridor", label: "Label" }[it.type]}</h4>
       ${it.type === "cube" ? `<label>Number<input data-prop="number" value="${esc(it.number || "")}" maxlength="12"></label>
-        <div class="ed-2"><label>Desk<select data-prop="desk"><option value="top" ${it.desk !== "bottom" ? "selected" : ""}>Top wall</option><option value="bottom" ${it.desk === "bottom" ? "selected" : ""}>Bottom wall</option></select></label>
-        <label>Return<select data-prop="ret"><option value="right" ${it.ret !== "left" && it.ret !== "both" ? "selected" : ""}>Right</option><option value="left" ${it.ret === "left" ? "selected" : ""}>Left</option><option value="both" ${it.ret === "both" ? "selected" : ""}>Both sides (U-shape)</option></select></label></div>
+        <div class="ed-2"><label>Desk<select data-prop="desk">${[["top", "Top wall"], ["bottom", "Bottom wall"], ["left", "Left wall"], ["right", "Right wall"]].map(([v, t]) => `<option value="${v}" ${(it.desk || "top") === v ? "selected" : ""}>${t}</option>`).join("")}</select></label>
+        <label>Return<select data-prop="ret">${(["left", "right"].includes(it.desk) ? [["top", "Top"], ["bottom", "Bottom"], ["both", "Both (U-shape)"]] : [["right", "Right"], ["left", "Left"], ["both", "Both sides (U-shape)"]])
+          .map(([v, t]) => `<option value="${v}" ${edRet(it) === v ? "selected" : ""}>${t}</option>`).join("")}</select></label></div>
         ${it.seat_id ? `<p class="hint">Saved cube: renumbering keeps its bookings and settings.</p>` : `<p class="hint">New cube: it becomes bookable (shared) when you save.</p>`}`
       : `<label>Label<input data-prop="label" value="${esc(it.label || "")}" maxlength="40" placeholder="${it.type === "corridor" ? "Corridor" : it.type === "room" ? "e.g. T130" : "e.g. Break room"}"></label>`
         + (it.type === "room" ? `<label>Description <span class="opt">(optional)</span><input data-prop="sub" value="${esc(it.sub || "")}" maxlength="40" placeholder="e.g. Conference room"></label>` : "")}
@@ -1104,6 +1128,9 @@
     ED.L.height += h + 30;   // no room: make the floor taller
     return { x: 30, y: bottom + 20 };
   }
+  // the return choices depend on the desk wall: left/right for top/bottom desks, top/bottom for side desks
+  const edRet = (it) => ["left", "right"].includes(it.desk) ? (["top", "bottom", "both"].includes(it.ret) ? it.ret : "top")
+                                                             : (["left", "right", "both"].includes(it.ret) ? it.ret : "right");
   function edAdd(type) {
     edPush();
     const size = { cube: [150, 130], corridor: [400, 50], room: [220, 160], label: [160, 30] }[type];
@@ -1244,6 +1271,7 @@
       if (t.dataset.prop && sel.length === 1) {
         edPush(); const it = sel[0], k = t.dataset.prop;
         it[k] = ["x", "y", "w", "h"].includes(k) ? Math.max(k === "w" || k === "h" ? 10 : 0, +t.value || 0) : t.value.trim();
+        if (k === "desk") it.ret = edRet(it);   // keep the return valid for the new wall
         it.x = Math.min(it.x, ED.L.width - it.w); it.y = Math.min(it.y, ED.L.height - it.h);
         edRender();
       }
@@ -1272,8 +1300,9 @@
     $("edDistH").addEventListener("click", () => edDistribute("x"));
     $("edDistV").addEventListener("click", () => edDistribute("y"));
     $("edSame").addEventListener("click", () => { const first = edGet([...ED.sel][0]); edEach((i) => { i.w = first.w; i.h = first.h; }); });
-    $("edFlip").addEventListener("click", () => edEach((i) => { if (i.type === "cube") i.desk = i.desk === "bottom" ? "top" : "bottom"; }));
-    $("edRet").addEventListener("click", () => edEach((i) => { if (i.type === "cube") i.ret = i.ret === "left" ? "right" : "left"; }));
+    const FLIP = { top: "bottom", bottom: "top", left: "right", right: "left" };
+    $("edFlip").addEventListener("click", () => edEach((i) => { if (i.type === "cube") i.desk = FLIP[i.desk || "top"]; }));
+    $("edRet").addEventListener("click", () => edEach((i) => { if (i.type === "cube") { const r = edRet(i); i.ret = r === "both" ? r : FLIP[r]; } }));
     $("edDel").addEventListener("click", () => { if (!ED.sel.size) return; edPush(); ED.L.items = ED.L.items.filter((i) => !ED.sel.has(i._k)); ED.sel.clear(); edRender(); });
     $("edUndo").addEventListener("click", () => { if (!ED.undo.length) return; ED.L = JSON.parse(ED.undo.pop()); ED.sel = new Set([...ED.sel].filter(edGet)); edRender(); });
     $("edZoomIn").addEventListener("click", () => { ED.zoom = Math.min(4, ED.zoom * 1.25); edRender(); });
@@ -1835,7 +1864,7 @@
               <p class="hint">They'll be treated as a member of these organizations: they can book their spaces even when spaces are restricted, and they get members' priority.</p></div>
             <div class="form-msg" id="euMsg" role="alert"></div></div>
             <div class="eu-preview">
-              <div class="lbl">What ${esc(u.first_name)} can book${(() => { const f = allFloors().find((x) => x.plan === "builtin"); return f ? ` · ${esc(floorLabel(f))}` : ""; })()} <span class="opt">(updates as you change things)</span></div>
+              <div class="lbl">What ${esc(u.first_name)} can book${(() => { const f = previewFloor(); return f ? ` · ${esc(floorLabel(f))}` : ""; })()} <span class="opt">(updates as you change things)</span></div>
               <div class="seg sm" id="euWhen"><button type="button" data-d="0" class="on">Today</button><button type="button" data-d="1">Tomorrow</button><button type="button" data-d="7">In a week</button></div>
               <svg id="euPlan" class="eu-plan" role="img" aria-label="Floor plan preview"></svg>
               <ul class="legend eu-legend"><li><span class="acc-sw yours">★</span>Their organization</li><li><span class="acc-sw locked">🔒</span>Faded = can't book</li></ul>
@@ -1852,12 +1881,14 @@
         let previewDays = 0;
         const preview = () => {
           const svg = $("euPlan"); if (!svg) return;
-          if (!svg.firstChild) drawPlan(svg, "e");
+          const pf = previewFloor();
+          if (!svg.firstChild) drawFloor(svg, "e", pf);
           const person = { ...u, first_name: $("euFirst").value || u.first_name, org: $("euOrg").value, extra_orgs: pickedOrgs() };
           const date = addDays(state.cfg.today, previewDays);
-          for (const sp of PLAN_SPACES) {
+          for (const sp of planSpacesFor(pf)) {
             if (!sp.id) continue;
             const g = svg.querySelector(`.seat[data-id="${sp.id}"]`), seat = state.seats[sp.id];
+            if (!g || !seat) continue;
             if (seat.status === "shared") { g.querySelector(".cell").style.fill = ""; g.setAttribute("class", "seat free"); g.querySelector(".stype").textContent = ""; }
             else paintStatic(g, seat, sp);
             paintOrg(g, seat);
