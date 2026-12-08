@@ -70,15 +70,20 @@
     return (floorById(home) && home) || floors.find((f) => f.plan === "builtin")?.id || floors[0]?.id || null;
   }
   function renderWhere() {
-    const f = curFloor(); if (!f) { $("whereGroup").hidden = true; return; }
-    $("whereGroup").hidden = false;
+    const f = curFloor(); if (!f) { $("whereGroup").hidden = $("floorGroup").hidden = true; return; }
+    $("whereGroup").hidden = $("floorGroup").hidden = false;
     const many = state.locations.length > 1;
     $("locSel").hidden = !many; $("locName").hidden = many;
     const wrap = $("locSel").closest(".csel"); if (wrap) wrap.hidden = !many;   // the themed dropdown wrapper
-    $("whereLbl").textContent = "Building · floor";
     $("locSel").innerHTML = state.locations.map((l) => `<option value="${l.id}">${esc(l.name)}</option>`).join("");
     $("locSel").value = f.location.id;
     $("locName").textContent = f.location.name;
+    // a few floors: tabs; more than 4: a dropdown like the building's
+    const useSel = f.location.floors.length > 4;
+    $("floorTabs").hidden = useSel; $("floorSel").hidden = !useSel;
+    const fw = $("floorSel").closest(".csel"); if (fw) fw.hidden = !useSel;
+    $("floorSel").innerHTML = f.location.floors.map((x) => `<option value="${x.id}">${esc(x.name)}${x.plan ? "" : " (no plan yet)"}</option>`).join("");
+    $("floorSel").value = f.id;
     $("floorTabs").innerHTML = f.location.floors.map((x) => `<button type="button" role="tab" data-floor="${x.id}" aria-selected="${x.id === f.id}" class="${x.id === f.id ? "on" : ""}${x.bookable || x.plan ? "" : " empty"}" title="${x.plan ? `${x.bookable} bookable cube${x.bookable === 1 ? "" : "s"}` : "No plan yet"}">${esc(x.name)}</button>`).join("");
     $("siteName").textContent = f.location.name;
     $("planTitle").textContent = `${f.location.name} · ${f.name}`;
@@ -1939,6 +1944,7 @@
       refresh().catch(() => {});
     };
     $("floorTabs").addEventListener("click", (e) => { const b = e.target.closest("[data-floor]"); if (b) setFloor(b.dataset.floor); });
+    $("floorSel").addEventListener("change", (e) => setFloor(e.target.value));
     $("locSel").addEventListener("change", (e) => { const l = state.locations.find((x) => x.id === e.target.value); if (l?.floors[0]) setFloor((l.floors.find((f) => f.plan) || l.floors[0]).id); });
     $("selAll").addEventListener("change", (e) => {
       PLAN_SPACES.filter((p) => p.id).forEach((p) => (e.target.checked ? state.sel.add(p.id) : state.sel.delete(p.id)));

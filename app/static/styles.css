@@ -735,3 +735,8 @@ body.modal-open { overflow: hidden; }
 .add-floor input { max-width: 220px; }
 /* keep the black building frame fixed while the zoomed plan slides underneath it */
 .plan-viewport.zoomed::after { content: ""; position: absolute; inset: 0; border: 5px solid #2b3442; border-radius: 2px; pointer-events: none; z-index: 2; }
+/* building / floor: same height as the other toolbar boxes */
+.floor-tabs { min-height: 40px; align-items: stretch; box-sizing: border-box; }
+.floor-tabs button { display: inline-flex; align-items: center; }
+#floorSel, #floorGroup .csel { min-width: 150px; }
+.loc-name { display: inline-flex; align-items: center; min-height: 40px; }

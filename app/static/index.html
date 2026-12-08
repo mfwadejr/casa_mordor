@@ -38,11 +38,17 @@
 
   <section class="toolbar" id="toolbar">
     <div class="field-group where-group" id="whereGroup">
-      <label class="lbl" id="whereLbl">Building · floor</label>
+      <label class="lbl" for="locSel">Building</label>
       <div class="where">
         <select id="locSel" aria-label="Building"></select>
         <span class="loc-name" id="locName"></span>
+      </div>
+    </div>
+    <div class="field-group where-group" id="floorGroup">
+      <label class="lbl">Floor</label>
+      <div class="where">
         <div class="seg floor-tabs" id="floorTabs" role="tablist" aria-label="Floor"></div>
+        <select id="floorSel" aria-label="Floor" hidden></select>
       </div>
     </div>
     <div class="field-group">
