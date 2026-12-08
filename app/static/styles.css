@@ -810,3 +810,14 @@ body.modal-open { overflow: hidden; }
 .ed-foot { display: flex; justify-content: flex-end; align-items: center; gap: 10px; padding: 10px 12px; border-top: 1px solid var(--line); background: var(--bg); }
 @media (max-width: 1000px) { .ed-main { grid-template-columns: 1fr; } .ed-side { border-left: 0; border-top: 1px solid var(--line); max-height: none; } }
 #edOpacity { -webkit-appearance: auto; appearance: auto; height: auto; padding: 0; border: 0; background: none; box-shadow: none; accent-color: var(--navy); }
+
+/* ---------- guests (people without an account) ---------- */
+.guest-box { display: flex; flex-direction: column; gap: 10px; padding: 12px; margin: 2px 0 10px; border: 1px dashed var(--line); border-radius: 10px; background: #fafbfc; }
+.guest-box label { display: flex; flex-direction: column; gap: 6px; font-size: 12px; font-weight: 600; color: var(--muted); }
+.guest-box .row.two { margin: 0; }
+.guest-box .hint { margin: 0; font-size: 11.5px; line-height: 1.45; }
+.guest-box .opt { font-weight: 400; }
+.avatar.sm.guest { background: #fff; color: var(--muted); border: 1.5px dashed #9aa5b4; }
+.guest-tag { display: inline-block; font-size: 10px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: #6b5a12; background: #fdf3cf; border-radius: 4px; padding: 1px 5px; vertical-align: 1px; margin-left: 4px; }
+.link-guest { white-space: nowrap; margin-top: 4px; font: inherit; font-size: 11.5px; font-weight: 600; color: var(--navy); background: #eef3fb; border: 1px solid #d5e1f3; border-radius: 6px; padding: 2px 8px; cursor: pointer; }
+.link-guest:hover { background: #e2ebf8; }

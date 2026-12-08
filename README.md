@@ -158,3 +158,7 @@ hashes. Serve it over HTTPS (for example behind a reverse proxy) if people sign 
 - `POST /api/auth/register` · `POST /api/auth/login` · `POST /api/auth/logout` · `GET /api/auth/me` · `POST /api/auth/password`
 - `POST /api/reservations` `{seat_id,date,start,end,department?,notes?}` · `GET /api/reservations/mine` · `DELETE /api/reservations/{id}` (signed in; header `X-Session-Token`)
 - `/api/admin/...` (signed-in admin)
+
+### Booking for someone without an account
+
+Admins, booking agents and group admins can pick **Someone without an account…** under *Book for*, type the person's name, and choose their organization (it starts as your own and can be changed; group admins can only choose the organizations they manage). The organization decides which cubes the guest can use, and per-person limits apply to the guest's name. Guest bookings are marked *guest* on the plan, roster, reservations and CSV export, with who booked them. If the person signs up later, an admin can use **Link guest bookings** in Admin › Users to move them onto the new account.

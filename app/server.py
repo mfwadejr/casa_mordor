@@ -352,6 +352,49 @@ def bookable_people(conn, user):
     return [r for r in rows if by_name.get((r["org"] or "").lower()) in mine or mine & set(extra_org_ids(r))]
 
 
+GUEST = "__guest"   # the "Someone without an account" choice in Booking for
+
+
+def guest_id(name):
+    """Bookings for people without an account are keyed by their name, so limits and history follow the name."""
+    return "guest:" + " ".join(name.lower().split())
+
+
+def guest_orgs(conn, user):
+    """Organizations this user can book guests into: all for admins and booking agents, the ones they manage
+    for a group admin, none for everyone else."""
+    rows = conn.execute("SELECT id, name FROM organizations ORDER BY sort, name").fetchall()
+    if full_booker(user):
+        return rows
+    mine = set(managed_org_ids(user))
+    return [r for r in rows if r["id"] in mine]
+
+
+def guest_person(conn, user, p):
+    """A stand-in 'user' for a guest booking, checked against what the booker may do."""
+    name = " ".join(str(p.get("guest_name", "")).split())[:80]
+    if len(name) < 2:
+        raise ApiError(400, "Enter the name of the person who will use the space.")
+    if name == name.lower():   # "jane doe" -> "Jane Doe"
+        name = name.title()
+    allowed = {r["id"]: r for r in guest_orgs(conn, user)}
+    if not allowed:
+        raise ApiError(403, "Only administrators, booking agents and group admins can book for someone without an account.")
+    oid = str(p.get("guest_org", "")).strip()
+    if not oid:
+        raise ApiError(400, "Choose the organization the person is with.")
+    if oid not in allowed:
+        raise ApiError(403, "You can only book guests into the organizations you manage.")
+    contact = str(p.get("guest_contact", "")).strip()[:120]
+    return {"id": guest_id(name), "username": "", "first_name": name, "last_name": "", "org": allowed[oid]["name"],
+            "extra_orgs": "[]", "manages_orgs": "[]", "is_admin": 0, "can_book_any": 0, "books_for_all": 0,
+            "guest": True, "contact": contact}
+
+
+def is_guest_row(r):
+    return str(r["user_id"] or "").startswith("guest:")
+
+
 def person_public(r):
     return {"id": r["id"], "username": r["username"], "name": f"{r['first_name']} {r['last_name']}",
             "first_name": r["first_name"], "last_name": r["last_name"], "org": r["org"] or "",
@@ -494,6 +537,7 @@ def row_public(r, include_private=False):
         "username": (r["username"] if "username" in r.keys() else None) or "",
         "booked_by": (r["booked_by"] if "booked_by" in r.keys() else None) or "",
         "linked": bool(r["link_id"]) if "link_id" in r.keys() else False,
+        "guest": is_guest_row(r),
     }
     if include_private:
         out.update(email=r["email"], notes=r["notes"] or "", created_at=r["created_at"],
@@ -540,8 +584,9 @@ def validate_booking(conn, p, user, by_admin=False, total_minutes=None, continua
     """Check a booking for `user`. by_admin: an administrator is booking it (for anyone),
     so organization restrictions, the priority window and per-person limits don't apply."""
     seat_id = str(p.get("seat_id", "")).upper().strip()
-    name = f"{user['first_name']} {user['last_name']}"
-    dept = (str(p.get("department", "")).strip() or (user["org"] or "").strip())[:80]   # defaults to the person's organization
+    name = f"{user['first_name']} {user['last_name']}".strip()
+    guest = isinstance(user, dict) and user.get("guest")
+    dept = (user["org"] if guest else (str(p.get("department", "")).strip() or (user["org"] or "").strip()))[:80]   # defaults to the person's organization
     notes = str(p.get("notes", "")).strip()[:500]
     start, end = str(p.get("start", "")).strip(), str(p.get("end", "")).strip()
 
@@ -604,8 +649,10 @@ def validate_booking(conn, p, user, by_admin=False, total_minutes=None, continua
         n = conn.execute("SELECT COUNT(*) FROM reservations WHERE user_id=? AND day>=?",
                          (user["id"], today.isoformat())).fetchone()[0]
         if n >= cfg["max_upcoming_per_person"]:
-            raise ApiError(400, f"You can hold at most {cfg['max_upcoming_per_person']} upcoming reservations.")
+            who = user["first_name"] if guest else "You"
+            raise ApiError(400, f"{who} can hold at most {cfg['max_upcoming_per_person']} upcoming reservations.")
     return dict(seat_id=seat_id, name=name, department=dept, user_id=user["id"], elevated=elevated, loc=loc,
+                contact=(user.get("contact", "") if guest else ""),
                 username=user["username"], notes=notes, day=d.isoformat(), start_min=s, end_min=e)
 
 
@@ -769,6 +816,9 @@ class Handler(SimpleHTTPRequestHandler):
                     return self.admin_users()
                 if method == "POST" and path == "/api/admin/users":
                     return self.admin_create_user(self.read_json())
+                m = re.fullmatch(r"/api/admin/users/([0-9a-f]{16})/link-guests", path)
+                if m and method == "POST":
+                    return self.admin_link_guests(m.group(1))
                 m = re.fullmatch(r"/api/admin/users/([0-9a-f]{16})(/reset)?", path)
                 if m and method == "POST" and m.group(2):
                     return self.admin_reset_password(m.group(1), self.read_json())
@@ -848,13 +898,27 @@ class Handler(SimpleHTTPRequestHandler):
     def book_for(self, user):
         with db() as conn:
             people = [person_public(r) for r in bookable_people(conn, user)]
-        self.send_json(200, {"people": people})
+            orgs = guest_orgs(conn, user)
+            names = {o["name"].lower() for o in orgs}
+            guests, seen = [], set()
+            if orgs:   # names used before, newest first, so recurring people stay consistent
+                for r in conn.execute("SELECT name, department, email FROM reservations WHERE user_id LIKE 'guest:%' "
+                                      "ORDER BY created_at DESC LIMIT 2000"):
+                    k = r["name"].lower()
+                    if k in seen or (r["department"] or "").lower() not in names:
+                        continue
+                    seen.add(k)
+                    guests.append({"name": r["name"], "org": r["department"] or "", "contact": r["email"] or ""})
+        self.send_json(200, {"people": people, "guest_orgs": [{"id": o["id"], "name": o["name"]} for o in orgs],
+                             "guests": guests[:300]})
 
     def create(self, payload, user):
         with _db_lock, db() as conn:
             target, booker = user, None
             fid = str(payload.get("for_user_id") or "").strip()
-            if fid and fid != user["id"]:
+            if fid == GUEST:
+                target, booker = guest_person(conn, user, payload), user
+            elif fid and fid != user["id"]:
                 allowed = {r["id"]: r for r in bookable_people(conn, user)}
                 if fid not in allowed:
                     raise ApiError(403, "You can only book for members of the organizations you manage.")
@@ -959,10 +1023,10 @@ class Handler(SimpleHTTPRequestHandler):
         conn.execute(
             "INSERT INTO reservations (id, seat_id, name, email, department, day, start_min, end_min, notes, "
             "created_at, user_id, username, booked_by_id, booked_by, link_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (rid, b["seat_id"], b["name"], "", b["department"], b["day"], b["start_min"], b["end_min"],
+            (rid, b["seat_id"], b["name"], b.get("contact", ""), b["department"], b["day"], b["start_min"], b["end_min"],
              b["notes"], now_local().isoformat(timespec="seconds"), b["user_id"], b["username"],
              booker["id"] if booker else None, booker["username"] if booker else None, link))
-        if b["department"]:  # remember an organization only if the account has none yet
+        if b["department"] and not b["user_id"].startswith("guest:"):  # remember an organization only if the account has none yet
             conn.execute("UPDATE users SET org=? WHERE id=? AND COALESCE(org,'')=''", (b["department"], b["user_id"]))
         return rid
 
@@ -972,6 +1036,8 @@ class Handler(SimpleHTTPRequestHandler):
             if not row:
                 raise ApiError(404, "Reservation not found.")
             mine = row["user_id"] == user["id"] or row["booked_by_id"] == user["id"]
+            if is_guest_row(row) and not mine:   # a guest booking: admins, agents, or a group admin of their organization
+                mine = any(o["name"].lower() == (row["department"] or "").lower() for o in guest_orgs(conn, user))
             if not mine and not any(p["id"] == row["user_id"] for p in bookable_people(conn, user)):
                 raise ApiError(403, "Only the person it's for, whoever booked it, or their group admin can cancel this reservation.")
             self._delete_linked(conn, row)
@@ -1407,15 +1473,30 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_json(200, {"removed": oid, "unassigned_spaces": n, "organizations": orgs})
 
     # ----- users -----
+    def admin_link_guests(self, uid):
+        """Move bookings made for a guest with this person's name onto their new account."""
+        with _db_lock, db() as conn:
+            u = conn.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
+            if not u:
+                raise ApiError(404, "User not found.")
+            name = f"{u['first_name']} {u['last_name']}"
+            n = conn.execute("UPDATE reservations SET user_id=?, username=?, name=? WHERE user_id=?",
+                             (u["id"], u["username"], name, guest_id(name))).rowcount
+        self.send_json(200, {"linked": n})
+
     def admin_users(self):
         today = today_local().isoformat()
         with db() as conn:
             rows = conn.execute(
                 "SELECT u.*, (SELECT COUNT(*) FROM reservations r WHERE r.user_id=u.id AND r.day>=?) AS upcoming "
                 "FROM users u ORDER BY u.username COLLATE NOCASE", (today,)).fetchall()
+            guest_n = {r["user_id"]: (r["n"], r["up"]) for r in conn.execute(
+                "SELECT user_id, COUNT(*) n, SUM(day>=?) up FROM reservations WHERE user_id LIKE 'guest:%' GROUP BY user_id", (today,))}
         self.send_json(200, {"me": self.admin["id"],
                              "users": [{**user_public(r), "disabled": bool(r["disabled"]), "upcoming": r["upcoming"],
-                                        "created_at": r["created_at"], "last_login": r["last_login"] or ""}
+                                        "created_at": r["created_at"], "last_login": r["last_login"] or "",
+                                        "guest_bookings": (guest_n.get(guest_id(f"{r['first_name']} {r['last_name']}")) or (0, 0))[0],
+                                        "guest_upcoming": (guest_n.get(guest_id(f"{r['first_name']} {r['last_name']}")) or (0, 0))[1] or 0}
                                        for r in rows]})
 
     def admin_create_user(self, p):
@@ -1617,7 +1698,7 @@ class Handler(SimpleHTTPRequestHandler):
         start, end, rows = self._admin_query(q)
         buf = io.StringIO()
         w = csv.writer(buf)
-        w.writerow(["Date", "Location", "Floor", "Space", "Start", "End", "Hours", "Name", "Username", "Organization", "Notes", "Booked at"])
+        w.writerow(["Date", "Location", "Floor", "Space", "Start", "End", "Hours", "Name", "Username", "Organization", "Guest", "Contact", "Booked by", "Notes", "Booked at"])
         with db() as conn:
             where = {r["sid"]: (r["loc"] or "", r["floor"] or "", r["num"] or dn(r["sid"])) for r in conn.execute(
                 "SELECT s.id sid, s.number num, f.name floor, l.name loc FROM seats s "
@@ -1625,8 +1706,9 @@ class Handler(SimpleHTTPRequestHandler):
         for r in rows:
             loc, floor, num = where.get(r["seat_id"], ("", "", dn(r["seat_id"])))
             w.writerow([r["day"], loc, floor, num, to_hhmm(r["start_min"]), to_hhmm(r["end_min"]),
-                        round((r["end_min"] - r["start_min"]) / 60, 2), r["name"], r["username"] or r["email"] or "",
-                        r["department"] or "", r["notes"] or "", r["created_at"]])
+                        round((r["end_min"] - r["start_min"]) / 60, 2), r["name"], r["username"] or "",
+                        r["department"] or "", "Yes" if is_guest_row(r) else "", r["email"] or "",
+                        r["booked_by"] or "", r["notes"] or "", r["created_at"]])
         body = buf.getvalue().encode("utf-8-sig")
         self.send_response(200)
         self.send_header("Content-Type", "text/csv; charset=utf-8")

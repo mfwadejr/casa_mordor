@@ -434,6 +434,15 @@
           <div class="row" id="forRow" hidden>
             <label>Book for<select name="for_user_id" id="fFor"></select></label>
           </div>
+          <div class="guest-box" id="guestBox" hidden>
+            <label>Name of the person<input name="guest_name" id="gName" list="gNames" maxlength="80" autocomplete="off" placeholder="e.g. Jane Doe"></label>
+            <datalist id="gNames"></datalist>
+            <div class="row two">
+              <label>Organization<select name="guest_org" id="gOrg"></select></label>
+              <label>Email or phone<input name="guest_contact" id="gContact" maxlength="120" autocomplete="off" placeholder="Optional"></label>
+            </div>
+            <p class="hint">For someone who doesn't have an account. Their organization decides which cubes they can use. If they sign up later, an administrator can move these bookings to their account.</p>
+          </div>
           <div class="booking-as" id="bookingAs"></div>
           <div class="row">
             <input type="hidden" name="department" id="fDept">

@@ -496,7 +496,7 @@
     $("sdBookings").innerHTML = closed
       ? `<li class="empty">${esc(closed)}.</li>`
       : list.length
-        ? list.map((r) => `<li><span>${esc(r.name)}${r.department ? ` <span class="muted">· ${esc(r.department)}</span>` : ""}</span><span class="time">${fmt12(r.start)} – ${fmt12(r.end)}</span></li>`).join("")
+        ? list.map((r) => `<li><span>${esc(r.name)}${GTAG(r)}${r.department ? ` <span class="muted">· ${esc(r.department)}</span>` : ""}</span><span class="time">${fmt12(r.start)} – ${fmt12(r.end)}</span></li>`).join("")
         : `<li class="empty">No reservations yet for this day.</li>`;
     const gaps = closed ? [] : freeGaps(id);
     $("sdFree").innerHTML = closed ? "" : gaps.length
@@ -606,7 +606,7 @@
   // a booking bar: full name, shortened to username / initials after layout if it doesn't fit
   function barHtml(r, open, span, st) {
     const a = (toMin(r.start) - open) / span * 100, b = (toMin(r.end) - open) / span * 100;
-    return `<i class="rbar ${st}" style="left:${a}%;width:${Math.max(b - a, 1.5)}%" data-full="${esc(r.name)}" data-user="${esc(r.username || "")}" data-init="${esc(initials(r.name))}" title="${esc(r.name)}${r.username ? ` (${esc(r.username)})` : ""} · ${fmt12(r.start)}–${fmt12(r.end)}"><span>${esc(r.name)}</span></i>`;
+    return `<i class="rbar ${st}" style="left:${a}%;width:${Math.max(b - a, 1.5)}%" data-full="${esc(r.name)}" data-user="${esc(r.username || "")}" data-init="${esc(initials(r.name))}" title="${esc(r.name)}${r.username ? ` (${esc(r.username)})` : r.guest ? " (guest)" : ""} · ${fmt12(r.start)}–${fmt12(r.end)}"><span>${esc(r.name)}</span></i>`;
   }
   function fitBarLabels(root) {
     root.querySelectorAll(".mlabel.fit").forEach((sp) => {
@@ -714,7 +714,7 @@
       box.innerHTML = reservations.map((r) => `
         <div class="mine-item">
           <div class="mi-seat">${dn(r.seat_id)}<small>${esc(whereOf(r.seat_id))}</small></div>
-          <div class="mi-body"><b>${fmtDate(r.date)}</b>${r.for_other ? ` <span class="for-tag">For ${esc(r.name)}</span>` : r.booked_by ? ` <span class="for-tag by">Booked by ${esc(r.booked_by)}</span>` : ""}<br><small>${fmt12(r.start)} – ${fmt12(r.end)} · ${esc(state.seats[r.seat_id]?.label || "")}${r.department ? " · " + esc(r.department) : ""}${r.notes ? " · " + esc(r.notes) : ""}</small></div>
+          <div class="mi-body"><b>${fmtDate(r.date)}</b>${r.for_other ? ` <span class="for-tag">For ${esc(r.name)}${r.guest ? " (guest)" : ""}</span>` : r.booked_by ? ` <span class="for-tag by">Booked by ${esc(r.booked_by)}</span>` : ""}<br><small>${fmt12(r.start)} – ${fmt12(r.end)} · ${esc(state.seats[r.seat_id]?.label || "")}${r.department ? " · " + esc(r.department) : ""}${r.notes ? " · " + esc(r.notes) : ""}</small></div>
           <button class="danger-btn" data-cancel="${r.id}">Cancel</button>
         </div>`).join("");
       box.querySelectorAll("[data-cancel]").forEach((b) => b.addEventListener("click", async () => {
@@ -747,26 +747,50 @@
     if (state.view === "mine") loadMine();
   }
   // who the booking is for: yourself, or (admins and group admins) someone you may book for
-  const bookingFor = () => (state.people || []).find((p) => p.id === $("fFor").value) || state.user;
+  const GUEST = "__guest";
+  const isGuestPick = () => $("fFor").value === GUEST;
+  // a stand-in person for "Someone without an account", shaped like the people list so access() works on it
+  function guestPerson() {
+    const name = $("gName").value.trim().replace(/\s+/g, " ");
+    const org = (state.guestOrgs || []).find((o) => o.id === $("gOrg").value);
+    return { id: GUEST, guest: true, name: name || "Guest", first_name: name || "Guest", last_name: "", username: "guest",
+             org: org ? org.name : "", extra_orgs: [], is_admin: false, can_book_any: false, books_for_all: false };
+  }
+  const bookingFor = () => isGuestPick() ? guestPerson() : (state.people || []).find((p) => p.id === $("fFor").value) || state.user;
+  const initialsOf = (who) => (who.guest ? who.name.split(" ").filter(Boolean).map((w) => w[0]).slice(0, 2).join("") || "G"
+                                         : who.first_name[0] + who.last_name[0]).toUpperCase();
   function renderBookingAs() {
     const u = state.user, who = u && bookingFor();
     $("signinPrompt").hidden = !!u; $("bookForm").hidden = !u;
     if (!u) { $("bookingAs").innerHTML = ""; return; }
     const other = who.id !== u.id;
-    $("bookingAs").innerHTML = `<span class="avatar sm${other ? " other" : ""}">${esc((who.first_name[0] + who.last_name[0]).toUpperCase())}</span><span>${other ? "Booking for" : "Booking as"} <b>${esc(who.name)}</b> <span class="muted">(${esc(who.username)})</span>${other ? `<br><small class="muted">Booked by you, ${esc(u.username)}</small>` : ""}</span>`;
+    $("guestBox").hidden = !who.guest;
+    $("bookingAs").innerHTML = `<span class="avatar sm${other ? " other" : ""}${who.guest ? " guest" : ""}">${esc(initialsOf(who))}</span><span>${other ? "Booking for" : "Booking as"} <b>${esc(who.guest && !$("gName").value.trim() ? "someone without an account" : who.name)}</b> <span class="muted">${who.guest ? `(guest${who.org ? " · " + esc(who.org) : ""})` : `(${esc(who.username)})`}</span>${other ? `<br><small class="muted">Booked by you, ${esc(u.username)}</small>` : ""}</span>`;
   }
   async function loadBookFor() {
     const u = state.user;
-    state.people = [];
+    state.people = []; state.guestOrgs = []; state.guests = [];
     if (u && (u.is_admin || u.books_for_all || (u.manages_orgs || []).length)) {
-      try { ({ people: state.people } = await api("/api/book-for")); } catch { state.people = []; }
+      try { ({ people: state.people, guest_orgs: state.guestOrgs = [], guests: state.guests = [] } = await api("/api/book-for")); }
+      catch { state.people = []; state.guestOrgs = []; state.guests = []; }
     }
     const keep = $("fFor").value;
-    $("forRow").hidden = !state.people.length;
+    const canGuest = state.guestOrgs.length > 0;
+    $("forRow").hidden = !state.people.length && !canGuest;
     $("fFor").innerHTML = u ? `<option value="">Myself (${esc(u.name)})</option>` + state.people.map((p) =>
-      `<option value="${p.id}">${esc(p.name)} · ${esc(p.username)}${p.org ? " · " + esc(p.org) : ""}</option>`).join("") : "";
-    $("fFor").value = state.people.some((p) => p.id === keep) ? keep : "";
+      `<option value="${p.id}">${esc(p.name)} · ${esc(p.username)}${p.org ? " · " + esc(p.org) : ""}</option>`).join("")
+      + (canGuest ? `<option value="${GUEST}">Someone without an account…</option>` : "") : "";
+    $("fFor").value = state.people.some((p) => p.id === keep) || (keep === GUEST && canGuest) ? keep : "";
+    fillGuestOrgs();
+    $("gNames").innerHTML = state.guests.map((g) => `<option value="${esc(g.name)}">${esc(g.org)}</option>`).join("");
     renderBookingAs();
+  }
+  // organization for a guest: required, starts as the booker's own organization when they may use it
+  function fillGuestOrgs() {
+    const sel = $("gOrg"), keep = sel.value, orgs = state.guestOrgs || [];
+    const mine = orgs.find((o) => o.name.toLowerCase() === (state.user?.org || "").toLowerCase());
+    sel.innerHTML = (mine ? "" : `<option value="">Choose…</option>`) + orgs.map((o) => `<option value="${o.id}">${esc(o.name)}</option>`).join("");
+    sel.value = orgs.some((o) => o.id === keep) ? keep : mine ? mine.id : "";
   }
   const suggestUsername = (first, last) => {
     const f = (first || "").replace(/[^A-Za-z]/g, ""), l = (last || "").replace(/[^A-Za-z]/g, "");
@@ -1699,6 +1723,7 @@
     renderUsers(); loadBookFor();
   }
   const fmtWhen = (iso) => iso ? new Date(iso).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "Never";
+  const GTAG = (r) => (r.guest ? ` <span class="guest-tag" title="No account: booked by ${esc(r.booked_by || "someone")}">guest</span>` : "");
   function renderUsers() {
     const q = $("userQ").value.trim().toLowerCase();
     const list = state.users.filter((u) => !q || [u.username, u.name, u.org, ...extraOrgs(u).map((o) => o.name)].some((v) => (v || "").toLowerCase().includes(q)));
@@ -1707,7 +1732,7 @@
       const me = u.id === state.me, org = state.orgs.find((o) => o.name === u.org);
       return `<tr data-uid="${u.id}" class="${u.disabled ? "muted-row" : ""}">
         <td class="sid">${esc(u.username)}${me ? ' <span class="you">you</span>' : ""}</td>
-        <td>${esc(u.name)}</td>
+        <td>${esc(u.name)}${u.guest_bookings ? `<br><button class="link-guest" data-act="link" title="Bookings made for a guest named ${esc(u.name)}, without an account">🔗 Link ${u.guest_bookings} guest booking${u.guest_bookings === 1 ? "" : "s"}</button>` : ""}</td>
         <td><div class="org-cell"><span class="org-primary">${org ? `<i class="org-dot" style="background:${org.color}"></i>` : ""}${esc(u.org || "—")}</span>${extraChips(u)}${(u.manages_orgs || []).map((id) => state.orgById[id]).filter(Boolean).map((o) => `<span class="mgr-chip" title="Group admin: can book for ${esc(o.name)} members">★ ${esc(o.name)} admin</span>`).join("")}</div></td>
         <td class="role-cell"><select class="role-sel ${u.role}" data-role ${me ? "disabled title=\"You can't change your own role\"" : ""}>${roleOptions(u.role)}</select></td>
         <td>${u.disabled ? '<span class="state off">Disabled</span>' : u.must_change ? '<span class="state warn">Must reset password</span>' : '<span class="state on">Active</span>'}</td>
@@ -1724,6 +1749,14 @@
   async function userAction(uid, act) {
     const u = state.users.find((x) => x.id === uid); if (!u) return;
     try {
+      if (act === "link") {
+        if (!(await confirmBox(`Link guest bookings to ${u.username}?`,
+          `${u.guest_bookings} booking${u.guest_bookings === 1 ? " was" : "s were"} made for a guest named “${u.name}”, without an account${u.guest_upcoming ? ` (${u.guest_upcoming} upcoming)` : ""}. Linking moves them to ${u.username}, so they appear in their reservations and count toward their limits. Only link if this is the same person.`,
+          "Link bookings", "Cancel"))) return;
+        const r = await api(`/api/admin/users/${uid}/link-guests`, { method: "POST", body: "{}" });
+        toast(`${r.linked} booking${r.linked === 1 ? "" : "s"} linked to ${u.username}`);
+        return loadUsers();
+      }
       if (act === "edit") {
         const orgs = `<option value="">— None —</option>` + state.orgs.map((o) => `<option value="${esc(o.name)}" ${o.name === u.org ? "selected" : ""}>${esc(o.name)}</option>`).join("");
         const html = `<form class="edit-user has-preview" id="editUserForm"><div class="eu-fields">
@@ -1843,7 +1876,7 @@
     const tb = $("resTbl").querySelector("tbody");
     tb.innerHTML = data.reservations.length ? data.reservations.map((r) => `
       <tr><td>${fmtDate(r.date, { weekday: "short", month: "short", day: "numeric" })}</td><td class="sid">${dn(r.seat_id)}<small class="where-sm">${esc(whereOf(r.seat_id))}</small></td>
-      <td>${fmt12(r.start)}–${fmt12(r.end)}</td><td>${esc(r.name)}${r.booked_by ? `<br><small class="muted">booked by ${esc(r.booked_by)}</small>` : ""}</td><td>${esc(r.username || r.email)}</td><td>${esc(r.department)}</td>
+      <td>${fmt12(r.start)}–${fmt12(r.end)}</td><td>${esc(r.name)}${GTAG(r)}${r.booked_by ? `<br><small class="muted">booked by ${esc(r.booked_by)}</small>` : ""}</td><td>${r.guest ? `<span class="muted">${esc(r.email || "—")}</span>` : esc(r.username || r.email)}</td><td>${esc(r.department)}</td>
       <td>${esc(r.notes)}</td><td><button class="sm-btn danger" data-cancel="${r.id}" data-label="${esc(r.name)} · ${dn(r.seat_id)} · ${r.date}">Cancel</button></td></tr>`).join("")
       : `<tr class="empty"><td colspan="8">No reservations match.</td></tr>`;
     $("resCount").textContent = `${data.reservations.length} reservation(s), ${data.from} to ${data.to}`;
@@ -2214,7 +2247,7 @@
         const list = seatBookings(id);
         const org = state.orgById[seat.org_id];
         const a = access(showAccessFor(), id);
-        const sched = list.length ? list.map((r) => `${fmt12(r.start)}–${fmt12(r.end)} · ${esc(r.name)}`).join("<br>") : "No bookings yet";
+        const sched = list.length ? list.map((r) => `${fmt12(r.start)}–${fmt12(r.end)} · ${esc(r.name)}${r.guest ? " (guest)" : ""}`).join("<br>") : "No bookings yet";
         tip.innerHTML = `<div class="tip-h"><b>${dn(id)}</b> · ${esc(seat.label)}${org ? ` <span class="tip-org" style="--c:${org.color}">${esc(org.name)}</span>` : ""}</div>` +
           (a ? `<div class="tip-acc ${a.k}"><b>${a.k === "yours" ? "★" : a.k === "locked" ? "🔒" : "✓"} ${esc(a.head)}</b>${a.detail ? `<span>${esc(a.detail)}</span>` : ""}</div>` : "") +
           `<div class="tip-sched${a?.k === "locked" ? " muted" : ""}"><span class="tip-lbl">${fmtDate(state.date, { weekday: "short", month: "short", day: "numeric" })}</span>${sched}</div>` +
@@ -2281,6 +2314,10 @@
       }
       const msg = $("formMsg"); msg.className = "form-msg"; msg.textContent = "";
       const body = Object.fromEntries(new FormData(e.target).entries());
+      if (body.for_user_id === GUEST) {
+        if ($("gName").value.trim().length < 2) { msg.className = "form-msg err"; msg.textContent = "Enter the name of the person who will use the space."; $("gName").focus(); return; }
+        if (!$("gOrg").value) { msg.className = "form-msg err"; msg.textContent = "Choose the organization the person is with."; return; }
+      } else { delete body.guest_name; delete body.guest_org; delete body.guest_contact; }
       const btn = $("submitBtn"); btn.disabled = true; btn.textContent = "Reserving…";
       const post = () => api("/api/reservations", { method: "POST", body: JSON.stringify(body) });
       try {
@@ -2460,7 +2497,20 @@
       state.rulesScope = v; fillSettings();
     });
     setInterval(() => { if (!$("sec-settings").hidden && state.view === "admin") updateTzHint(); }, 30000);
-    $("fFor").addEventListener("change", () => { renderBookingAs(); if (state.selected) applySeatOrg(state.selected); $("formMsg").textContent = ""; renderPlan(); renderProposal(); });
+    const guestChanged = () => { renderBookingAs(); if (state.selected) applySeatOrg(state.selected); $("formMsg").textContent = ""; renderPlan(); renderProposal(); };
+    $("gName").addEventListener("input", () => {
+      // a name used before: fill in its organization and contact
+      const g = (state.guests || []).find((x) => x.name.toLowerCase() === $("gName").value.trim().toLowerCase());
+      if (g) {
+        const o = (state.guestOrgs || []).find((x) => x.name === g.org);
+        if (o) $("gOrg").value = o.id;
+        if (g.contact && !$("gContact").value) $("gContact").value = g.contact;
+      }
+      renderBookingAs();
+    });
+    $("gName").addEventListener("change", guestChanged);
+    $("gOrg").addEventListener("change", guestChanged);
+    $("fFor").addEventListener("change", () => { if (isGuestPick()) setTimeout(() => $("gName").focus(), 0); renderBookingAs(); if (state.selected) applySeatOrg(state.selected); $("formMsg").textContent = ""; renderPlan(); renderProposal(); });
     $("ownNote").addEventListener("click", (e) => {
       const b = e.target.closest("[data-own]"); if (!b) return;
       const s = $("fStart").value, en = $("fEnd").value;   // keep the chosen time, change only the cube
