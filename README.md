@@ -174,3 +174,7 @@ On first start of this version, the traced First Floor plan (`app/seed/`) is add
 ### Full Second Floor
 
 On first start of this version, Floor 2's original drawing (14 spaces) is replaced by the full traced plan (`app/seed/second_floor.json`): cubes 001–048, offices 049 and 050, all rooms and corridors. Spaces already on the floor are matched by number and keep their bookings, organization, status and assignment. Desks can now sit on the left or right wall (Floor 2 style) as well as the top or bottom; the floor plan editor offers all four.
+
+### Conference rooms
+
+Rooms can be made reservable (Admin › Spaces › Edit floor plan › select a room › *People can reserve this room*). T130, T209 and T216 are set up as conference rooms on first start of this version. A reservable room is booked like a cube — open to everyone, or assigned to an organization or person, or out of service — but room bookings don't count toward a person's cube limits and aren't part of "own organization first". The **Rooms** tab shows the day's room bookings side by side for the building; click an empty time to book it, print all rooms or one, or export the day as .ics or CSV.

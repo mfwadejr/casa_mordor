@@ -258,6 +258,7 @@ def init_db():
         seed_first_floor(conn)
         fix_first_floor_desks(conn)
         upgrade_second_floor(conn)
+        bookable_conference_rooms(conn)
 
 
 SEED_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "seed")
@@ -341,6 +342,39 @@ def upgrade_second_floor(conn):
     conn.execute("UPDATE floors SET layout=?, plan='drawn', image=? WHERE id=?",
                  (json.dumps(layout), _save_seed_image(fid, "second_floor.png"), fid))
     done(f"kept {kept}, added {sum(1 for i in items if i['type'] == 'cube') - kept}, not on new plan: {sorted(have)}")
+
+
+CONFERENCE_ROOMS = {"T130": "131-001", "T209": "048", "T216": "048"}   # room -> a cube that identifies its floor
+
+
+def bookable_conference_rooms(conn):
+    """One time: make the conference rooms T130 (First Floor), T209 and T216 (Second Floor) reservable."""
+    if conn.execute("SELECT 1 FROM settings WHERE key='conference_rooms_v1'").fetchone():
+        return
+    added = []
+    for f in conn.execute("SELECT id, layout FROM floors WHERE plan='drawn' AND layout IS NOT NULL").fetchall():
+        try:
+            L = json.loads(f["layout"])
+        except ValueError:
+            continue
+        cubes = {str(i.get("number")) for i in L.get("items", []) if i.get("type") == "cube"}
+        taken = {str(r["number"]).lower() for r in conn.execute("SELECT number FROM seats WHERE floor_id=?", (f["id"],))}
+        changed = False
+        for it in L.get("items", []):
+            name = it.get("label", "")
+            if it.get("type") != "room" or name not in CONFERENCE_ROOMS or CONFERENCE_ROOMS[name] not in cubes:
+                continue
+            if it.get("bookable") or name.lower() in taken:
+                continue
+            sid = "S" + secrets.token_hex(5)
+            sort0 = conn.execute("SELECT COALESCE(MAX(sort), 0) FROM seats").fetchone()[0]
+            conn.execute("INSERT INTO seats(id,type,status,assigned_to,note,sort,floor_id,number) VALUES (?,?,?,?,?,?,?,?)",
+                         (sid, "room", "shared", "", "", sort0 + 1, f["id"], name))
+            it.update(bookable=True, seat_id=sid, sub=it.get("sub") or "Conference room")
+            changed = True; added.append(name)
+        if changed:
+            conn.execute("UPDATE floors SET layout=? WHERE id=?", (json.dumps(L), f["id"]))
+    conn.execute("INSERT OR REPLACE INTO settings VALUES ('conference_rooms_v1', ?)", (json.dumps(added),))
 
 
 def seed_first_floor(conn):
@@ -433,7 +467,7 @@ def closure_for(conn, day, location_id):
 
 
 def seat_dict(r):
-    is_office = r["type"] == "office"
+    is_office, is_room = r["type"] == "office", r["type"] == "room"
     return {
         "id": r["id"], "type": r["type"], "status": r["status"],
         "assigned_to": r["assigned_to"] or "", "note": r["note"] or "",
@@ -441,8 +475,8 @@ def seat_dict(r):
         "assigned_user_id": (r["assigned_user_id"] if "assigned_user_id" in r.keys() else None) or None,
         "floor_id": r["floor_id"] if "floor_id" in r.keys() else None,
         "number": (r["number"] if "number" in r.keys() else None) or dn(r["id"]),
-        "label": "Enclosed focus office" if is_office else "Open workstation",
-        "features": (["Enclosed / acoustic privacy", "Monitor", "Power & data"] if is_office
+        "label": "Conference room" if is_room else "Enclosed focus office" if is_office else "Open workstation",
+        "features": ([] if is_room else ["Enclosed / acoustic privacy", "Monitor", "Power & data"] if is_office
                      else ["Height-adjustable desk", "Monitor", "Power & data"]),
     }
 
@@ -671,8 +705,20 @@ def location_list(conn):
 
 
 def dn(sid):
-    """Cubicle numbers are shown without the leading T (T027 -> 027)."""
-    return str(sid or "")[1:] if str(sid or "").startswith("T") else str(sid or "")
+    """The number people see for a space: its number on the floor plan (027, T130); the original drawing's
+    ids are shown without the leading T (T027 -> 027)."""
+    sid = str(sid or "")
+    try:
+        conn = db()
+        try:
+            r = conn.execute("SELECT number FROM seats WHERE id=?", (sid,)).fetchone()
+        finally:
+            conn.close()
+        if r and r["number"]:
+            return r["number"]
+    except sqlite3.Error:
+        pass
+    return sid[1:] if sid.startswith("T") else sid
 
 
 def to_min(hhmm):
@@ -800,13 +846,14 @@ def validate_booking(conn, p, user, by_admin=False, total_minutes=None, continua
         if e <= now.hour * 60 + now.minute:
             raise ApiError(400, "That time window has already passed. An administrator can allow booking "
                                 "earlier times today in Booking rules.")
-    if cfg["max_upcoming_per_person"] and not elevated:
-        n = conn.execute("SELECT COUNT(*) FROM reservations WHERE user_id=? AND day>=?",
+    is_room = seat["type"] == "room"   # meeting rooms don't count toward a person's cube limits
+    if cfg["max_upcoming_per_person"] and not elevated and not is_room:
+        n = conn.execute("SELECT COUNT(*) FROM reservations WHERE user_id=? AND day>=? AND seat_id NOT IN (SELECT id FROM seats WHERE type='room')",
                          (user["id"], today.isoformat())).fetchone()[0]
         if n >= cfg["max_upcoming_per_person"]:
             who = user["first_name"] if guest else "You"
             raise ApiError(400, f"{who} can hold at most {cfg['max_upcoming_per_person']} upcoming reservations.")
-    return dict(seat_id=seat_id, name=name, department=dept, user_id=user["id"], elevated=elevated, loc=loc,
+    return dict(seat_id=seat_id, name=name, department=dept, user_id=user["id"], elevated=elevated, loc=loc, room=is_room,
                 contact=(user.get("contact", "") if guest else ""),
                 username=user["username"], notes=notes, day=d.isoformat(), start_min=s, end_min=e)
 
@@ -1117,6 +1164,8 @@ class Handler(SimpleHTTPRequestHandler):
         Suggest = they can confirm and go ahead; Require = refused (an admin/booking agent booking
         for them can still go ahead)."""
         mode = get_settings(conn, parts[0].get("loc"))["own_org_first"]
+        if parts[0].get("room"):   # applies to cubes, not meeting rooms
+            return
         if not mode or full_booker(target) or not (target["org"] or "").strip():
             return
         own = conn.execute("SELECT id, name FROM organizations WHERE name=? COLLATE NOCASE", (target["org"].strip(),)).fetchone()
@@ -1124,7 +1173,7 @@ class Handler(SimpleHTTPRequestHandler):
         if not own or (seat and seat["org_id"] == own["id"]):
             return
         free = []
-        for r in conn.execute("SELECT id FROM seats WHERE status='shared' AND org_id=? ORDER BY id", (own["id"],)):
+        for r in conn.execute("SELECT id FROM seats WHERE status='shared' AND org_id=? AND type!='room' ORDER BY id", (own["id"],)):
             if all(not conn.execute("SELECT 1 FROM reservations WHERE seat_id=? AND day=? AND start_min<? AND end_min>?",
                                     (r["id"], b["day"], b["end_min"], b["start_min"])).fetchone() for b in parts):
                 free.append(r["id"])
@@ -1164,9 +1213,10 @@ class Handler(SimpleHTTPRequestHandler):
             free = f" Still free that day: {', '.join(gaps)}." if gaps else " It's fully booked that day."
             raise ApiError(409, f"{dn(b['seat_id'])} is already reserved "
                            f"{to_hhmm(clash['start_min'])}–{to_hhmm(clash['end_min'])}.{free}")
-        dup = None if (get_settings(conn, b.get("loc"))["allow_multiple_per_person"] or b["elevated"]) else conn.execute(
+        # one cube at a time per person; meeting rooms are separate (a person can hold a cube and a room)
+        dup = None if (get_settings(conn, b.get("loc"))["allow_multiple_per_person"] or b["elevated"] or b.get("room")) else conn.execute(
             "SELECT seat_id, start_min, end_min FROM reservations "
-            "WHERE user_id=? AND day=? AND start_min<? AND end_min>?",
+            "WHERE user_id=? AND day=? AND start_min<? AND end_min>? AND seat_id NOT IN (SELECT id FROM seats WHERE type='room')",
             (b["user_id"], b["day"], b["end_min"], b["start_min"])).fetchone()
         if dup:
             who = f"{target['first_name']} already has" if booker else "You already have"
@@ -1559,6 +1609,13 @@ class Handler(SimpleHTTPRequestHandler):
                     c["label"] = str(it.get("label", "")).strip()[:40]
                     if it["type"] == "room" and str(it.get("sub", "")).strip():
                         c["sub"] = str(it["sub"]).strip()[:40]
+                    if it["type"] == "room" and it.get("bookable"):   # a meeting room people can reserve
+                        if not c["label"]:
+                            raise ApiError(400, "A bookable room needs a name.")
+                        if c["label"].lower() in numbers:
+                            raise ApiError(400, f"{c['label']} is used twice on this floor.")
+                        numbers.add(c["label"].lower())
+                        c.update(bookable=True, seat_id=it.get("seat_id") if it.get("seat_id") in existing else None)
                 clean.append(c)
             removed = [sid for sid in existing if sid not in {c.get("seat_id") for c in clean}]
             upcoming = conn.execute(
@@ -1572,14 +1629,15 @@ class Handler(SimpleHTTPRequestHandler):
                 conn.execute("DELETE FROM seats WHERE id=?", (sid,))
             sort0 = conn.execute("SELECT COALESCE(MAX(sort), 0) FROM seats").fetchone()[0]
             for i, c in enumerate(clean):
-                if c["type"] != "cube":
+                if c["type"] != "cube" and not c.get("bookable"):
                     continue
+                kind, number = ("workstation", c["number"]) if c["type"] == "cube" else ("room", c["label"])
                 if c["seat_id"]:
-                    conn.execute("UPDATE seats SET number=? WHERE id=?", (c["number"], c["seat_id"]))
+                    conn.execute("UPDATE seats SET number=?, type=? WHERE id=?", (number, kind, c["seat_id"]))
                 else:
                     c["seat_id"] = "S" + secrets.token_hex(5)
                     conn.execute("INSERT INTO seats(id,type,status,assigned_to,note,sort,floor_id,number) VALUES (?,?,?,?,?,?,?,?)",
-                                 (c["seat_id"], "workstation", "shared", "", "", sort0 + i + 1, fid, c["number"]))
+                                 (c["seat_id"], kind, "shared", "", "", sort0 + i + 1, fid, number))
             outline = []
             raw = p.get("outline") or []
             if isinstance(raw, list) and 3 <= len(raw) <= 400:

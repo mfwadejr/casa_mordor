@@ -53,6 +53,8 @@
   // cubicle numbers are shown without the leading "T" (T027 -> 027); IDs stay the same internally
   // a cube's number as people see it (unique per floor; the same number can exist on other floors/sites)
   const dn = (id) => state.seats?.[id]?.number || String(id || "").replace(/^T/, "");
+  const isRoom = (id) => state.seats?.[id]?.type === "room";
+  const typeLabel = (id) => (isRoom(id) ? "Conference room" : "Workstation");
   // ----- locations & floors -----
   const allFloors = () => state.locations.flatMap((l) => l.floors.map((f) => ({ ...f, location: l })));
   const floorById = (id) => allFloors().find((f) => f.id === id);
@@ -217,8 +219,8 @@
   function planSpacesFor(f) {
     if (!f) return [];
     if (f.plan === "builtin") return PLAN_SPACES;
-    return (f.layout?.items || []).filter((i) => i.type === "cube" && i.seat_id)
-      .map((i) => ({ id: i.seat_id, x: i.x, y: i.y, w: i.w, h: i.h, desk: i.desk, ret: i.ret }));
+    return (f.layout?.items || []).filter((i) => (i.type === "cube" || (i.type === "room" && i.bookable)) && i.seat_id)
+      .map((i) => ({ id: i.seat_id, x: i.x, y: i.y, w: i.w, h: i.h, desk: i.desk, ret: i.ret, kind: i.type === "room" ? "room" : "cube", name: i.label, sub: i.sub }));
   }
   // the floor shown in a user's "what they can book" preview: the floor in view, else any floor with a plan
   const previewFloor = () => (isDrawn() ? curFloor() : allFloors().find((f) => isDrawn(f))) || null;
@@ -244,10 +246,12 @@
     shell("stroke:none");
     if (image) el("image", { href: image, x: 0, y: 0, width: W, height: H, preserveAspectRatio: "none", opacity: L.image_opacity ?? 0.35, class: "trace-img" }, svg);
     const ctx = el("g", { class: "ctxLayer" }, svg);
-    for (const it of L.items || []) drawContext(ctx, it);
+    // bookable rooms are drawn with the spaces (coloured by availability, clickable) rather than as plain rooms
+    for (const it of L.items || []) if (!(cubeLayer && it.type === "room" && it.bookable && it.seat_id)) drawContext(ctx, it);
     const layer = el("g", { class: "seatLayer" }, svg);
-    if (cubeLayer) for (const it of (L.items || []).filter((i) => i.type === "cube"))
-      drawSpace(layer, { id: it.seat_id || it._tmp, x: it.x, y: it.y, w: it.w, h: it.h, desk: it.desk, ret: it.ret, label: it.seat_id ? undefined : it.number });
+    if (cubeLayer) for (const it of (L.items || []).filter((i) => i.type === "cube" || (i.type === "room" && i.bookable && i.seat_id)))
+      drawSpace(layer, { id: it.seat_id || it._tmp, x: it.x, y: it.y, w: it.w, h: it.h, desk: it.desk, ret: it.ret, label: it.seat_id ? undefined : it.number,
+                         kind: it.type === "room" ? "room" : "cube", name: it.label, sub: it.sub });
     shell("fill:none;pointer-events:none");
     svg.dataset.prefix = P;
   }
@@ -256,8 +260,9 @@
     if (it.type === "cube") return null;
     const g = el("g", { class: "ctx-item" }, parent);
     if (it.type === "room") {
-      el("rect", { class: "p-room", x: it.x, y: it.y, width: it.w, height: it.h }, g);
+      el("rect", { class: "p-room" + (it.bookable ? " bookable" : ""), x: it.x, y: it.y, width: it.w, height: it.h }, g);
       if (it.label) roomLabel(g, it);
+      if (it.bookable) { const t = el("text", { class: "p-room-tag", x: it.x + it.w - 10, y: it.y + 20, "text-anchor": "end" }, g); t.textContent = "BOOKABLE"; }
     } else if (it.type === "corridor") {
       el("rect", { class: "p-corridor", x: it.x, y: it.y, width: it.w, height: it.h }, g);
       const cx = it.x + it.w / 2, cy = it.y + it.h / 2, vert = it.h > it.w;
@@ -288,6 +293,7 @@
     // One desk style for every space: work surface on the top/bottom wall,
     // 64-unit return on the left/right side, monitor bar, chair facing the desk.
     // ret: which side the return is on; "both" makes a U-shaped desk
+    if (s.kind === "room") return drawRoomSpace(g, s);
     const desk = s.desk || "top", ret = s.ret || "right";
     if (desk === "left" || desk === "right") return drawSideDesk(g, s);
     const rxs = ret === "both" ? [x + 12, x + w - 28] : [ret === "right" ? x + w - 28 : x + 12];
@@ -325,6 +331,15 @@
     const cx = x + w / 2 + (left ? 8 : -8);
     seatLabels(g, s, cx, ret === "bottom" ? y + 30 : y + h - 12, ret === "bottom" ? y + 26 : y + h - 36);
   }
+  // a reservable meeting room: the whole room is the space; name in the middle, "Conference room" under it
+  function drawRoomSpace(g, s) {
+    const { x, y, w, h } = s;
+    g.dataset.kind = "room";
+    // a table shape so it reads as a meeting room
+    const tw = Math.min(w * 0.5, 220), th = Math.min(h * 0.22, 46);
+    el("rect", { class: "room-table", x: x + w / 2 - tw / 2, y: y + h / 2 + 22, width: tw, height: th, rx: th / 2 }, g);
+    seatLabels(g, s, x + w / 2, y + h / 2 - 2, y + h / 2 - 16);
+  }
   function seatLabels(g, s, cx, ty, tyB) {
     const { w } = s;
     if (!s.id) return;
@@ -336,7 +351,7 @@
     const mk = el("g", { class: "acc-mark", style: "display:none" }, g);
     el("circle", { r: 8.5 }, mk);
     el("text", { "text-anchor": "middle", y: 3.8 }, mk);
-    el("text", { class: "stype", x: cx, y: ty + 13, "text-anchor": "middle" }, g);
+    el("text", { class: "stype", x: cx, y: ty + (s.kind === "room" ? 19 : 13), "text-anchor": "middle" }, g);
     // organization badge (pill) under the label
     const b = el("g", { class: "org-badge", style: "display:none" }, g);
     el("rect", { y: tyB + 19, height: 15, rx: 7.5 }, b);
@@ -393,7 +408,7 @@
     const org = state.orgById[seat?.org_id];
     const ty = +(org ? g.dataset.tyb : g.dataset.ty);
     g.querySelector(".sid").setAttribute("y", ty);
-    g.querySelector(".stype").setAttribute("y", ty + 13);
+    g.querySelector(".stype").setAttribute("y", ty + (g.dataset.kind === "room" ? 19 : 13));
     g.querySelector(".acc-mark")?.setAttribute("transform", `translate(${+g.dataset.cx + 25} ${ty - 5})`);
     badge.style.display = org ? "" : "none";
     if (!org) return;
@@ -505,7 +520,7 @@
       g.setAttribute("class", `seat ${st}${state.selected === s.id ? " selected" : ""}${state.pulse?.has(s.id) ? " pulse" : ""}`);
       g.setAttribute("tabindex", "0"); g.setAttribute("role", "button");
       g.setAttribute("aria-label", `${dn(s.id)}, ${st}`);
-      g.querySelector(".stype").textContent = closed ? "Closed" : "Workstation";
+      g.querySelector(".stype").textContent = closed ? "Closed" : typeLabel(s.id);
     }
     $("stats").innerHTML = closed
       ? `<div class="stat"><b>—</b><span>Closed</span></div>`
@@ -562,12 +577,13 @@
   // ----- own organization first: free cubes in their PRIMARY organization for the chosen window -----
   function ownOrgFree() {
     const p = showAccessFor(), id = state.selected, mode = +(S().own_org_first ?? 1);
+    if (isRoom(id)) return null;   // meeting rooms aren't part of "own organization first"
     if (!p || !id || !mode || p.is_admin || p.books_for_all || closedReason(state.date)) return null;
     const own = state.orgs.find((o) => o.name.toLowerCase() === (p.org || "").trim().toLowerCase());
     if (!own || state.seats[id]?.org_id === own.id) return null;
     const s = toMin($("fStart").value), e = Math.min(endMin($("fEnd").value), toMin(state.cfg.close));
     if (!(e > s)) return null;
-    const free = [...state.bookable].filter((x) => state.seats[x].org_id === own.id && rangeStatus(x, s, e) === "free").sort();
+    const free = [...state.bookable].filter((x) => !isRoom(x) && state.seats[x].org_id === own.id && rangeStatus(x, s, e) === "free").sort();
     if (!free.length) return null;
     const booker = state.user, overridable = mode === 1 || (booker.id !== p.id && (booker.is_admin || booker.books_for_all));
     return { own, free, overridable, you: p.id === booker.id, p };
@@ -652,7 +668,7 @@
   };
   function rowHead(id, cls = "rowh") {
     const seat = state.seats[id] || {}, org = state.orgById[seat.org_id];
-    const sub = seat.status === "assigned" ? "Assigned" : seat.status === "out_of_service" ? "Out of service" : org ? esc(org.name) : "Workstation";
+    const sub = seat.status === "assigned" ? "Assigned" : seat.status === "out_of_service" ? "Out of service" : org ? esc(org.name) : typeLabel(id);
     return `<td class="${cls} st-${seat.status}">${org ? `<i class="org-dot" style="background:${org.color}"></i>` : ""}${dn(id)}${rosterStar(id)}<small>${sub}</small></td>`;
   }
   // a booking bar: full name, shortened to username / initials after layout if it doesn't fit
@@ -733,7 +749,7 @@
     for (const id of rosterIds()) {
       const seat = state.seats[id] || { status: "assigned" };
       const org = state.orgById[seat.org_id];
-      const sub = seat.status === "assigned" ? "Assigned" : seat.status === "out_of_service" ? "Out of service" : org ? esc(org.name) : "Workstation";
+      const sub = seat.status === "assigned" ? "Assigned" : seat.status === "out_of_service" ? "Out of service" : org ? esc(org.name) : typeLabel(id);
       let track;
       if (c) track = `<div class="g-track closed" title="${esc(c)}"></div>`;
       else if (seat.status === "assigned") track = `<div class="g-track assigned"><span class="mlabel">${esc(seat.assigned_to || "Assigned")}</span></div>`;
@@ -1110,7 +1126,8 @@
           .map(([v, t]) => `<option value="${v}" ${edRet(it) === v ? "selected" : ""}>${t}</option>`).join("")}</select></label></div>
         ${it.seat_id ? `<p class="hint">Saved cube: renumbering keeps its bookings and settings.</p>` : `<p class="hint">New cube: it becomes bookable (shared) when you save.</p>`}`
       : `<label>Label<input data-prop="label" value="${esc(it.label || "")}" maxlength="40" placeholder="${it.type === "corridor" ? "Corridor" : it.type === "room" ? "e.g. T130" : "e.g. Break room"}"></label>`
-        + (it.type === "room" ? `<label>Description <span class="opt">(optional)</span><input data-prop="sub" value="${esc(it.sub || "")}" maxlength="40" placeholder="e.g. Conference room"></label>` : "")}
+        + (it.type === "room" ? `<label>Description <span class="opt">(optional)</span><input data-prop="sub" value="${esc(it.sub || "")}" maxlength="40" placeholder="e.g. Conference room"></label>
+          <label class="check"><input type="checkbox" data-prop="bookable" ${it.bookable ? "checked" : ""}> People can reserve this room</label>` : "")}
       <div class="ed-2"><label>X<input type="number" data-prop="x" value="${it.x}" step="5"></label><label>Y<input type="number" data-prop="y" value="${it.y}" step="5"></label></div>
       <div class="ed-2"><label>Width<input type="number" data-prop="w" value="${it.w}" min="10" step="5"></label><label>Height<input type="number" data-prop="h" value="${it.h}" min="10" step="5"></label></div>`;
   }
@@ -1270,7 +1287,8 @@
       if (t.dataset.all && t.value) { edPush(); sel.forEach((i) => (i[t.dataset.all] = Math.max(20, +t.value))); return edRender(); }
       if (t.dataset.prop && sel.length === 1) {
         edPush(); const it = sel[0], k = t.dataset.prop;
-        it[k] = ["x", "y", "w", "h"].includes(k) ? Math.max(k === "w" || k === "h" ? 10 : 0, +t.value || 0) : t.value.trim();
+        it[k] = t.type === "checkbox" ? t.checked : ["x", "y", "w", "h"].includes(k) ? Math.max(k === "w" || k === "h" ? 10 : 0, +t.value || 0) : t.value.trim();
+        if (k === "bookable" && t.checked && !it.sub) it.sub = "Conference room";
         if (k === "desk") it.ret = edRet(it);   // keep the return valid for the new wall
         it.x = Math.min(it.x, ED.L.width - it.w); it.y = Math.min(it.y, ED.L.height - it.h);
         edRender();
@@ -1508,7 +1526,7 @@
       const s = state.seats[id], org = state.orgById[s.org_id];
       return `<tr data-id="${id}" class="${state.sel.has(id) ? "hl" : ""}">
         <td class="chk"><input type="checkbox" data-pick ${state.sel.has(id) ? "checked" : ""} aria-label="Select ${dn(id)}"></td>
-        <td class="sid">${org ? `<i class="org-dot" style="background:${org.color}"></i>` : ""}${dn(id)}<small>Workstation</small></td>
+        <td class="sid">${org ? `<i class="org-dot" style="background:${org.color}"></i>` : ""}${dn(id)}<small>${typeLabel(id)}</small></td>
         <td><select data-f="org_id">${orgOptions(s.org_id)}</select></td>
         <td><select class="st-sel ${s.status}" data-f="status">
           <option value="shared" ${s.status === "shared" ? "selected" : ""}>Shared (bookable)</option>
@@ -2223,7 +2241,7 @@
     timeOptions($("winStart"), open, close - slot, ws); timeOptions($("winEnd"), open + slot, close, we);
     timeOptions($("fStart"), open, close - slot, ws); fillEndOptions(we); renderShifts();
     state.winStart = ws; state.winEnd = we;
-    $("fSeat").innerHTML = [...state.bookable].map((id) => `<option value="${id}">${dn(id)} · Workstation</option>`).join("");
+    $("fSeat").innerHTML = [...state.bookable].map((id) => `<option value="${id}">${dn(id)} · ${typeLabel(id)}</option>`).join("");
     if (state.selected && state.bookable.has(state.selected)) $("fSeat").value = state.selected;
     const max = addDays(cfg.today, cfg.max_days_ahead);
     for (const inp of [$("viewDate"), $("fDate")]) { inp.min = cfg.today; inp.max = max; }
@@ -2239,6 +2257,7 @@
     if (state.selected && state.bookable.has(state.selected)) applySeatOrg(state.selected);   // the priority window depends on the date
     renderPlan(); renderSide();
     if (state.view === "roster") await renderRoster();
+    if (state.view === "rooms") renderRooms();
   }
   function setDate(iso) {
     state.date = iso; $("viewDate").value = iso; $("fDate").value = iso;
@@ -2311,14 +2330,130 @@
     renderPlan(); renderSide();
     $("plan").querySelector(`.seat[data-id="${id}"]`)?.focus();
   }
+  // ------------------------------------------------------------------
+  // Rooms: the day's meeting-room bookings side by side, printable and exportable
+  // ------------------------------------------------------------------
+  const ROOM_HOUR = 46;   // pixels per hour in the calendar
+  function roomsHere() {
+    const loc = curFloor()?.location;
+    return Object.values(state.seats).filter((s) => s.type === "room" && floorById(s.floor_id)?.location.id === loc?.id)
+      .map((s) => ({ ...s, floor: floorById(s.floor_id) }))
+      .sort((a, b) => (a.floor.sort - b.floor.sort) || String(a.number).localeCompare(String(b.number), undefined, { numeric: true }));
+  }
+  function roomsShown() {
+    const all = roomsHere(), pick = $("roomsPick").value;
+    return pick ? all.filter((r) => r.id === pick) : all;
+  }
+  // hours to draw: the building's open hours; a 24-hour building shows 6 AM–8 PM, widened to fit any booking
+  function roomsHours(list) {
+    let a = toMin(state.cfg.open), b = toMin(state.cfg.close);
+    if (b - a >= 20 * 60) { a = 6 * 60; b = 20 * 60; }
+    for (const r of list) { a = Math.min(a, Math.floor(toMin(r.start) / 60) * 60); b = Math.max(b, Math.ceil(toMin(r.end) / 60) * 60); }
+    return [a, b];
+  }
+  function renderRooms() {
+    const all = roomsHere(), pick = $("roomsPick"), keep = pick.value;
+    pick.innerHTML = `<option value="">All rooms (${all.length})</option>` + all.map((r) => `<option value="${r.id}">${esc(r.number)} · ${esc(r.floor.name)}</option>`).join("");
+    pick.value = all.some((r) => r.id === keep) ? keep : "";
+    const rooms = roomsShown(), loc = curFloor()?.location;
+    const day = fmtDate(state.date, { weekday: "long", month: "long", day: "numeric", year: "numeric" });
+    $("roomsSub").textContent = `${loc ? loc.name + " · " : ""}${day}`;
+    $("roomsPrintHead").innerHTML = `<b>${esc(rooms.length === 1 ? `${rooms[0].number} · ${rooms[0].floor.name}` : "Conference rooms")}</b><span>${esc(loc?.name || "")} · ${esc(day)}</span>`;
+    $("roomsEmpty").hidden = all.length > 0;
+    const cal = $("roomsCal"); cal.hidden = !all.length;
+    if (!all.length) { cal.innerHTML = ""; return; }
+    const res = state.reservations.filter((r) => rooms.some((x) => x.id === r.seat_id));
+    const [h0, h1] = roomsHours(res), H = (h1 - h0) / 60 * ROOM_HOUR, closed = closedReason(state.date);
+    const hours = []; for (let m = h0; m <= h1; m += 60) hours.push(m);
+    const y = (m) => (m - h0) / 60 * ROOM_HOUR;
+    const nowLine = state.date === state.cfg.today && state.cfg.now ? toMin(String(state.cfg.now).slice(11, 16)) : null;
+    cal.style.setProperty("--cols", rooms.length);
+    cal.innerHTML = `
+      <div class="rc-corner"></div>
+      ${rooms.map((r) => {
+        const org = state.orgById[r.org_id], a = access(showAccessFor(), r.id);
+        const note = r.status === "out_of_service" ? "Out of service" : r.status === "assigned" ? `Assigned · ${esc(r.assigned_to || "")}` : org ? esc(org.name) : "Open to everyone";
+        return `<div class="rc-head${r.status !== "shared" ? " off" : ""}"><b>${esc(r.number)}</b><small>${esc(r.floor.name)} · ${note}${a?.k === "locked" && r.status === "shared" ? " · 🔒" : ""}</small></div>`;
+      }).join("")}
+      <div class="rc-times" style="height:${H}px">${hours.map((m) => `<span style="top:${y(m)}px">${m % 1440 === 0 && m ? "Midnight" : fmt12(toHHMM(m % 1440)).replace(":00", "")}</span>`).join("")}</div>
+      ${rooms.map((r) => `<div class="rc-col${r.status !== "shared" || closed ? " off" : ""}" data-room="${r.id}" style="height:${H}px">
+          ${hours.slice(0, -1).map((m) => `<i class="rc-hour" style="top:${y(m)}px"></i>`).join("")}
+          ${res.filter((b) => b.seat_id === r.id).map((b) => {
+            const top = y(toMin(b.start)), hh = Math.max(18, y(toMin(b.end)) - top);
+            return `<div class="rc-bk${b.user_id === state.user?.id ? " mine" : ""}" style="top:${top}px;height:${hh}px" title="${esc(`${fmt12(b.start)}–${fmt12(b.end)} · ${b.name}${b.department ? " · " + b.department : ""}${b.notes ? " · " + b.notes : ""}`)}">
+              <b>${esc(b.name)}${b.guest ? " (guest)" : ""}</b><span>${fmt12(b.start)}–${fmt12(b.end)}</span>${b.notes && hh > 44 ? `<em>${esc(b.notes)}</em>` : ""}</div>`;
+          }).join("")}
+          ${nowLine != null && nowLine >= h0 && nowLine <= h1 ? `<i class="rc-now" style="top:${y(nowLine)}px"></i>` : ""}
+        </div>`).join("")}`;
+    cal.classList.toggle("closed", !!closed);
+    cal.title = closed ? `Closed: ${closed}` : "";
+  }
+  // click an empty time: go to the floor plan with that room and hour ready to reserve
+  async function roomClick(e) {
+    const col = e.target.closest(".rc-col"); if (!col || e.target.closest(".rc-bk") || col.classList.contains("off")) return;
+    const id = col.dataset.room, seat = state.seats[id]; if (!seat) return;
+    const res = state.reservations.filter((r) => r.seat_id === id);
+    const [h0] = roomsHours(state.reservations.filter((r) => roomsShown().some((x) => x.id === r.seat_id)));
+    const slot = state.cfg.slot_minutes, rect = col.getBoundingClientRect();
+    let s = h0 + Math.floor((e.clientY - rect.top) / ROOM_HOUR * 60 / slot) * slot;
+    s = Math.max(toMin(state.cfg.open), Math.min(s, toMin(state.cfg.close) - slot));
+    let en = Math.min(s + 60, toMin(state.cfg.close));
+    for (const r of res) if (toMin(r.start) >= s && toMin(r.start) < en) en = toMin(r.start);   // stop at the next booking
+    if (seat.floor_id !== state.floorId) await state.setFloor(seat.floor_id);
+    switchView("book");
+    if (!state.bookable.has(id)) return toast(`${dn(id)} can't be reserved right now.`, false);
+    selectSeat(id);
+    $("fStart").value = toHHMM(s); fillEndOptions(toHHMM(en)); $("fEnd").value = toHHMM(en);
+    $("fStart").dispatchEvent(new Event("change"));
+  }
+  function roomsExport(kind) {
+    const rooms = roomsShown(), loc = curFloor()?.location;
+    const list = state.reservations.filter((r) => rooms.some((x) => x.id === r.seat_id))
+      .sort((a, b) => a.start.localeCompare(b.start));
+    const room = (id) => rooms.find((x) => x.id === id);
+    const stamp = state.date.replaceAll("-", "");
+    let body, type, ext;
+    if (kind === "csv") {
+      const q = (v) => `"${String(v ?? "").replaceAll('"', '""')}"`;
+      body = "\ufeff" + [["Room", "Floor", "Date", "Start", "End", "Name", "Organization", "Booked by", "Notes"].map(q).join(","),
+        ...list.map((r) => [room(r.seat_id).number, room(r.seat_id).floor.name, r.date, r.start, r.end, r.name, r.department, r.booked_by || "", r.notes].map(q).join(","))].join("\r\n");
+      type = "text/csv"; ext = "csv";
+    } else {
+      const tz = state.cfg.timezone || "America/New_York";
+      const t = (hhmm) => `${stamp}T${hhmm.replace(":", "")}00`;
+      const ics = (v) => String(v ?? "").replace(/[\\;,]/g, (c) => "\\" + c).replace(/\n/g, "\\n");
+      const now = new Date().toISOString().replace(/[-:]/g, "").slice(0, 15) + "Z";
+      body = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Cubicle Hotel//Rooms//EN", "CALSCALE:GREGORIAN",
+        ...list.flatMap((r) => ["BEGIN:VEVENT", `UID:${r.id}@cubicle-hotel`, `DTSTAMP:${now}`,
+          `DTSTART;TZID=${tz}:${t(r.start)}`, `DTEND;TZID=${tz}:${t(r.end === "24:00" ? "23:59" : r.end)}`,
+          `SUMMARY:${ics(`${room(r.seat_id).number} · ${r.name}`)}`, `LOCATION:${ics(`${room(r.seat_id).number}, ${room(r.seat_id).floor.name}, ${loc?.name || ""}`)}`,
+          ...(r.notes ? [`DESCRIPTION:${ics(r.notes)}`] : []), "END:VEVENT"]), "END:VCALENDAR"].join("\r\n");
+      type = "text/calendar"; ext = "ics";
+    }
+    if (!list.length) toast("No room bookings that day — the file is empty.", false);
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([body], { type }));
+    a.download = `${rooms.length === 1 ? rooms[0].number : "Rooms"} ${state.date}.${ext}`;
+    document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  }
+  function wireRooms() {
+    $("roomsPick").addEventListener("change", renderRooms);
+    $("roomsCal").addEventListener("click", (e) => roomClick(e).catch((er) => toast(er.message, false)));
+    $("roomsPrint").addEventListener("click", () => { document.body.classList.add("print-rooms"); window.print(); });
+    window.addEventListener("afterprint", () => document.body.classList.remove("print-rooms"));
+    $("roomsIcs").addEventListener("click", () => roomsExport("ics"));
+    $("roomsCsv").addEventListener("click", () => roomsExport("csv"));
+  }
   function switchView(view) {
     document.querySelectorAll(".tab").forEach((x) => x.classList.toggle("active", x.dataset.view === view));
     state.view = view;
-    for (const v of ["book", "roster", "mine", "admin"]) $("view-" + v).hidden = v !== view;
+    for (const v of ["book", "roster", "rooms", "mine", "admin"]) $("view-" + v).hidden = v !== view;
+    document.body.classList.toggle("in-rooms", view === "rooms");   // the room calendar uses only the building and date
     $("side").hidden = view !== "book";
     $("toolbar").hidden = view === "admin" || view === "mine";   // date and availability only apply to the plan and roster
     document.querySelector(".layout").style.gridTemplateColumns = view === "book" ? "" : "1fr";
     if (view === "roster") renderRoster().catch((e) => toast(e.message, false));
+    if (view === "rooms") renderRooms();
     if (view === "mine") loadMine();
     if (view === "admin") openAdmin();
   }
@@ -2541,12 +2676,13 @@
     $("locForm").addEventListener("submit", addLocation);
     edWire();
     // location / floor picker
-    const setFloor = (fid) => {
+    const setFloor = state.setFloor = (fid) => {
       if (!fid || fid === state.floorId) return;
       state.floorId = fid; store.set("ch_floor", fid);
       state.selected = null; applyConfig(state.cfg); zoomFit(); renderSide();
-      refresh().catch(() => {});
+      return refresh().catch(() => {});
     };
+    wireRooms();
     $("floorTabs").addEventListener("click", (e) => { const b = e.target.closest("[data-floor]"); if (b) setFloor(b.dataset.floor); });
     $("floorSel").addEventListener("change", (e) => setFloor(e.target.value));
     $("locSel").addEventListener("change", (e) => { const l = state.locations.find((x) => x.id === e.target.value); if (l?.floors[0]) setFloor((l.floors.find((f) => f.plan) || l.floors[0]).id); });

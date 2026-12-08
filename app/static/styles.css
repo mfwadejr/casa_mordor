@@ -834,3 +834,60 @@ svg[data-wide="1"] .seat .stype { display: none; }
 .seat.just-booked .cell { animation: justBooked 0.8s ease-in-out 3; }
 @keyframes justBooked { 50% { stroke: var(--navy); stroke-width: 5; filter: drop-shadow(0 0 6px rgba(31,58,95,.45)); } }
 .up-ver { padding: 8px 14px 4px; margin-top: 4px; border-top: 1px solid var(--line); font-size: 11px; color: var(--muted); }
+
+/* ---------- reservable meeting rooms ---------- */
+.seat[data-kind="room"] .sid { font-size: 18px; }
+svg[data-wide="1"] .seat[data-kind="room"] .sid { font-size: 26px; }
+.seat[data-kind="room"] .stype { display: inline; font-size: 11px; }
+svg[data-wide="1"] .seat[data-kind="room"] .stype { display: inline; font-size: 15px; }
+.seat .room-table { fill: #fff; stroke: #c3cad5; stroke-width: 2; pointer-events: none; }
+.seat.na .room-table, .seat.oos .room-table { opacity: .6; }
+.p-room.bookable { stroke-dasharray: 8 5; }
+.p-room-tag { font-size: 11px; font-weight: 700; letter-spacing: .08em; fill: #0f6e60; }
+svg[data-wide="1"] .p-room-tag { font-size: 16px; }
+
+/* ---------- Rooms: day calendar ---------- */
+.rooms-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+.rooms-tools { display: flex; align-items: flex-end; gap: 8px; flex-wrap: wrap; }
+.rooms-pick { display: flex; flex-direction: column; gap: 4px; font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); min-width: 190px; }
+.rooms-tools .ghost-btn { height: 40px; }
+.rooms-print-head { display: none; }
+.rooms-cal { --cols: 1; display: grid; grid-template-columns: 64px repeat(var(--cols), minmax(150px, 1fr)); margin: 4px 20px 20px; border: 1px solid var(--line); border-radius: 10px; overflow: auto; background: #fff; }
+.rc-corner { position: sticky; top: 0; z-index: 3; background: #fafbfc; border-bottom: 1px solid var(--line); }
+.rc-head { position: sticky; top: 0; z-index: 2; padding: 10px 12px; background: #fafbfc; border-bottom: 1px solid var(--line); border-left: 1px solid var(--line); }
+.rc-head b { display: block; font-size: 15px; color: var(--ink); }
+.rc-head small { display: block; margin-top: 2px; font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rc-head.off b { color: var(--muted); }
+.rc-times { position: relative; }
+.rc-times span { position: absolute; right: 8px; transform: translateY(-50%); font-size: 11px; color: var(--muted); white-space: nowrap; }
+.rc-times span:first-child { transform: none; }
+.rc-col { position: relative; border-left: 1px solid var(--line); cursor: cell; background: linear-gradient(var(--free) 0 0) no-repeat; background-size: 0 0; }
+.rc-col:hover { background-color: #f7fbfa; }
+.rc-col.off { cursor: not-allowed; background: repeating-linear-gradient(45deg, #f6f7f9 0 8px, #eef1f5 8px 16px); }
+.rc-hour { position: absolute; left: 0; right: 0; border-top: 1px solid #eef1f5; pointer-events: none; }
+.rc-bk { position: absolute; left: 6px; right: 6px; padding: 5px 8px; border-radius: 7px; background: var(--booked); border: 1px solid var(--booked-stroke); border-left-width: 4px; overflow: hidden; cursor: default; display: flex; flex-direction: column; gap: 1px; }
+.rc-bk.mine { background: var(--assigned); border-color: var(--assigned-stroke); }
+.rc-bk b { font-size: 12.5px; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rc-bk span { font-size: 11px; color: var(--ink-2); white-space: nowrap; }
+.rc-bk em { font-size: 11px; color: var(--muted); font-style: normal; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rc-now { position: absolute; left: 0; right: 0; border-top: 2px solid var(--booked-stroke); pointer-events: none; z-index: 1; }
+.rooms-empty { margin: 8px 20px 24px; }
+.rooms-cal.closed .rc-col { background: repeating-linear-gradient(45deg, #f6f7f9 0 8px, #eef1f5 8px 16px); cursor: not-allowed; }
+
+/* print just the room calendar (all rooms, or the one picked) */
+@media print {
+  body.print-rooms > *:not(main), body.print-rooms .toolbar, body.print-rooms #side, body.print-rooms .view:not(#view-rooms),
+  body.print-rooms .rooms-tools, body.print-rooms #roomsSub, body.print-rooms .card-head h2, body.print-rooms .toast { display: none !important; }
+  body.print-rooms { background: #fff; }
+  body.print-rooms main, body.print-rooms .layout { display: block !important; padding: 0 !important; margin: 0 !important; }
+  body.print-rooms #view-rooms { box-shadow: none; border: 0; }
+  body.print-rooms .rooms-print-head { display: flex; justify-content: space-between; align-items: baseline; margin: 0 0 10px; font-size: 13px; color: #4a5566; }
+  body.print-rooms .rooms-print-head b { font-size: 20px; color: #1b2430; }
+  body.print-rooms .rooms-cal { margin: 0; overflow: visible; border-color: #c3cad5; }
+  body.print-rooms .rc-head, body.print-rooms .rc-corner { position: static; }
+  body.print-rooms .rc-bk, body.print-rooms .rc-col.off { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  body.print-rooms .rc-now { display: none; }
+}
+body.in-rooms #floorGroup, body.in-rooms #windowGroup, body.in-rooms #orgFilterGroup, body.in-rooms #stats { display: none !important; }
+@media print { body.print-rooms .rc-col { background: #fff !important; } }
+#edSide label.check { flex-direction: row; align-items: center; gap: 8px; font-weight: 600; } #edSide label.check input { width: auto; margin: 0; }

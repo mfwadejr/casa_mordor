@@ -19,6 +19,7 @@
     <nav class="tabs" role="tablist">
       <button class="tab active" data-view="book" role="tab">Floor plan</button>
       <button class="tab" data-view="roster" role="tab">Roster</button>
+      <button class="tab" data-view="rooms" role="tab">Rooms</button>
       <button class="tab" data-view="mine" role="tab">My reservations</button>
       <button class="tab tab-admin" data-view="admin" role="tab" hidden>&#9881; Admin</button>
     </nav>
@@ -61,7 +62,7 @@
         <button class="ghost-btn" id="todayBtn">Today</button>
       </div>
     </div>
-    <div class="field-group">
+    <div class="field-group" id="windowGroup">
       <label class="lbl">Show availability for</label>
       <div class="date-nav">
         <select id="winStart"></select><span class="dash">to</span><select id="winEnd"></select>
@@ -117,6 +118,21 @@
     </section>
 
     <!-- ROSTER VIEW -->
+    <section class="card view" id="view-rooms" hidden>
+      <div class="card-head rooms-head">
+        <div><h2>Conference rooms</h2><p class="muted" id="roomsSub"></p></div>
+        <div class="rooms-tools">
+          <label class="rooms-pick">Show<select id="roomsPick" aria-label="Which rooms"></select></label>
+          <button type="button" class="ghost-btn" id="roomsPrint" title="Print this day">Print</button>
+          <button type="button" class="ghost-btn" id="roomsIcs" title="Download the day's bookings for a calendar app">Export .ics</button>
+          <button type="button" class="ghost-btn" id="roomsCsv" title="Download the day's bookings as a spreadsheet">Export CSV</button>
+        </div>
+      </div>
+      <div class="rooms-print-head" id="roomsPrintHead"></div>
+      <div class="rooms-cal" id="roomsCal"></div>
+      <p class="muted rooms-empty" id="roomsEmpty" hidden>This building has no reservable rooms yet. An administrator can make a room reservable in Admin › Spaces › Edit floor plan.</p>
+    </section>
+
     <section class="card view" id="view-roster" hidden>
       <div class="card-head">
         <div><h2>Roster</h2><p class="muted" id="rosterSubtitle"></p></div>
