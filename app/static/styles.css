@@ -180,7 +180,10 @@ form input, form select, form textarea { width: 100%; font-weight: 400; color: v
 .lookup input { flex: 1; max-width: 360px; }
 .mine-list { padding: 0 20px 20px; }
 .mine-item { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 10px; margin-bottom: 10px; }
-.mine-item .mi-seat { font-size: 18px; font-weight: 800; width: 70px; }
+.mine-item .mi-seat { font-size: 20px; font-weight: 800; flex: 0 0 170px; line-height: 1.2; }
+.mine-item .mi-seat small { display: block; margin-top: 3px; font-size: 12px; font-weight: 500; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mine-item .mi-body small { display: inline-block; margin-top: 4px; }
+@media (max-width: 640px) { .mine-item { flex-wrap: wrap; } .mine-item .mi-seat { flex-basis: 100%; } }
 .mine-item .mi-body { flex: 1; }
 .mine-item .mi-body small { color: var(--muted); }
 .danger-btn { border: 1px solid #f0c2bd; color: var(--booked-stroke); background: #fff; border-radius: 8px; padding: 8px 12px; cursor: pointer; font-weight: 600; }
