@@ -1423,7 +1423,14 @@ class Handler(SimpleHTTPRequestHandler):
                     c["seat_id"] = "S" + secrets.token_hex(5)
                     conn.execute("INSERT INTO seats(id,type,status,assigned_to,note,sort,floor_id,number) VALUES (?,?,?,?,?,?,?,?)",
                                  (c["seat_id"], "workstation", "shared", "", "", sort0 + i + 1, fid, c["number"]))
-            layout = {"width": width, "height": height, "items": clean,
+            outline = []
+            raw = p.get("outline") or []
+            if isinstance(raw, list) and 3 <= len(raw) <= 400:
+                try:
+                    outline = [[num(pt[0]), num(pt[1])] for pt in raw]
+                except (TypeError, ValueError, IndexError, KeyError):
+                    raise ApiError(400, "Invalid floor outline.")
+            layout = {"width": width, "height": height, "items": clean, "outline": outline,
                       "show_image": bool(p.get("show_image")), "image_opacity": max(0.05, min(1.0, float(p.get("image_opacity") or 0.35)))}
             conn.execute("UPDATE floors SET layout=?, plan=? WHERE id=?",
                          (json.dumps(layout), "drawn" if any(c["type"] == "cube" for c in clean) or clean else None, fid))

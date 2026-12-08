@@ -138,6 +138,7 @@
   // Draw floor plan (reused for main plan and admin mini plan)
   // ------------------------------------------------------------------
   function drawPlan(svg, P) {
+    svg.dataset.wide = "";
     svg.innerHTML = "";
     svg.setAttribute("viewBox", `34 34 1112 ${PLAN_H - 28}`);
     const defs = el("defs", {}, svg);
@@ -227,20 +228,25 @@
     svg.innerHTML = "";
     const W = L.width || 1200, H = L.height || 800;
     svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+    svg.dataset.wide = W > 1800 ? "1" : "";   // long floors: bigger text so it stays readable when the whole floor is shown
     const defs = el("defs", {}, svg);
     const hatch = el("pattern", { id: P + "hatch", width: 8, height: 8, patternUnits: "userSpaceOnUse", patternTransform: "rotate(45)" }, defs);
     el("line", { x1: 0, y1: 0, x2: 0, y2: 8, stroke: "#dde2e9", "stroke-width": 3 }, hatch);
     const oos = el("pattern", { id: P + "oos", width: 10, height: 10, patternUnits: "userSpaceOnUse", patternTransform: "rotate(45)" }, defs);
     el("rect", { width: 10, height: 10, fill: "#f3f5f8" }, oos);
     el("line", { x1: 0, y1: 0, x2: 0, y2: 10, stroke: "#d3d9e1", "stroke-width": 4 }, oos);
-    el("rect", { class: "p-building", x: 6, y: 6, width: W - 12, height: H - 12, style: "stroke:none" }, svg);
+    // the building's own shape when the layout has one (bump-outs for stairs, lifts…), else a plain rectangle
+    const ol = (L.outline || []).length > 2 ? L.outline.map((p) => p.join(",")).join(" ") : null;
+    const shell = (style) => ol ? el("polygon", { class: "p-building", points: ol, style }, svg)
+                                : el("rect", { class: "p-building", x: 6, y: 6, width: W - 12, height: H - 12, style }, svg);
+    shell("stroke:none");
     if (image) el("image", { href: image, x: 0, y: 0, width: W, height: H, preserveAspectRatio: "none", opacity: L.image_opacity ?? 0.35, class: "trace-img" }, svg);
     const ctx = el("g", { class: "ctxLayer" }, svg);
     for (const it of L.items || []) drawContext(ctx, it);
     const layer = el("g", { class: "seatLayer" }, svg);
     if (cubeLayer) for (const it of (L.items || []).filter((i) => i.type === "cube"))
       drawSpace(layer, { id: it.seat_id || it._tmp, x: it.x, y: it.y, w: it.w, h: it.h, desk: it.desk, ret: it.ret, label: it.seat_id ? undefined : it.number });
-    el("rect", { class: "p-building", x: 6, y: 6, width: W - 12, height: H - 12, style: "fill:none;pointer-events:none" }, svg);
+    shell("fill:none;pointer-events:none");
     svg.dataset.prefix = P;
   }
   // rooms, corridors and labels
@@ -249,16 +255,24 @@
     const g = el("g", { class: "ctx-item" }, parent);
     if (it.type === "room") {
       el("rect", { class: "p-room", x: it.x, y: it.y, width: it.w, height: it.h }, g);
-      if (it.label) { const t = el("text", { class: "p-room-label", x: it.x + it.w / 2, y: it.y + it.h / 2 + 5, "text-anchor": "middle" }, g); t.textContent = it.label; }
+      if (it.label) roomLabel(g, it);
     } else if (it.type === "corridor") {
       el("rect", { class: "p-corridor", x: it.x, y: it.y, width: it.w, height: it.h }, g);
       const cx = it.x + it.w / 2, cy = it.y + it.h / 2, vert = it.h > it.w;
       const t = el("text", { class: "p-corr-label", x: cx, y: cy + 4, "text-anchor": "middle", ...(vert ? { transform: `rotate(-90 ${cx} ${cy})` } : {}) }, g);
-      t.textContent = (it.label || "Corridor").toUpperCase();
+      t.textContent = (it.label ?? "Corridor").toUpperCase();
     } else if (it.type === "label") {
-      const t = el("text", { class: "p-room-label", x: it.x + it.w / 2, y: it.y + it.h / 2 + 5, "text-anchor": "middle" }, g); t.textContent = it.label || "";
+      roomLabel(g, it);
     }
     return g;
+  }
+  // a room's name, shrunk to fit small rooms (lifts, closets)
+  function roomLabel(g, it) {
+    const base = g.ownerSVGElement?.dataset.wide === "1" ? 24 : 13, len = (it.label || "").length || 1;
+    const fs = Math.max(8, Math.min(base, (it.w - 8) / (0.66 * len), it.h * 0.6));
+    const t = el("text", { class: "p-room-label", x: it.x + it.w / 2, y: it.y + it.h / 2 + fs * 0.36, "text-anchor": "middle",
+      ...(fs < base ? { style: `font-size:${fs.toFixed(1)}px` } : {}) }, g);
+    t.textContent = it.label || "";
   }
   function drawSpace(layer, s) {
     const g = el("g", { class: s.id ? "seat na" : "seat ctx", ...(s.id ? { "data-id": s.id } : {}) }, layer);
@@ -1260,11 +1274,7 @@
     $("edFile").addEventListener("change", async (e) => {
       const file = e.target.files[0]; e.target.value = ""; if (!file) return;
       try {
-        const r = await fetch(`/api/admin/floors/${ED.fid}/image`, { method: "POST", headers: { "Content-Type": file.type, "X-Session-Token": state.token }, body: file });
-        const data = await r.json().catch(() => ({})); if (!r.ok) throw new Error(data.error || "Upload failed");
-        state.cfg.locations = state.locations = data.locations;
-        if (ED.img) URL.revokeObjectURL(ED.img);
-        ED.img = URL.createObjectURL(file);
+        await edUploadImage(file);
         // match the drawing to the image's shape while the floor is still empty
         const im = new Image(); im.onload = () => { if (!ED.L.items.length && im.width) { ED.L.width = 1200; ED.L.height = Math.round(1200 * im.height / im.width / 10) * 10; } ED.L.show_image = true; $("edShowImg").checked = true; edRender(); };
         im.src = ED.img; toast("Floor image uploaded");
@@ -1275,11 +1285,53 @@
       edClose();
     });
     $("edSave").addEventListener("click", () => edSave());
+    $("edExport").addEventListener("click", () => edExport().catch((er) => toast(er.message, false)));
+    $("edImport").addEventListener("change", (e) => { const f = e.target.files[0]; e.target.value = ""; if (f) edImport(f); });
     $("edOpen").addEventListener("click", () => edOpenFor(state.spFloor));
+  }
+  async function edUploadImage(blob) {
+    const r = await fetch(`/api/admin/floors/${ED.fid}/image`, { method: "POST", headers: { "Content-Type": blob.type || "image/png", "X-Session-Token": state.token }, body: blob });
+    const data = await r.json().catch(() => ({})); if (!r.ok) throw new Error(data.error || "Upload failed");
+    state.cfg.locations = state.locations = data.locations;
+    if (ED.img) URL.revokeObjectURL(ED.img);
+    ED.img = URL.createObjectURL(blob);
+  }
+  // a floor plan file: the layout, plus the tracing image when there is one
+  async function edExport() {
+    const f = floorById(ED.fid), L = ED.L;
+    const out = { format: "cubicle-hotel-floor", version: 1, name: f ? `${f.location.name} · ${f.name}` : "",
+      layout: { width: L.width, height: L.height, outline: L.outline || [], show_image: L.show_image !== false, image_opacity: L.image_opacity ?? 0.35,
+                items: L.items.map(({ _k, seat_id, ...rest }) => rest) } };
+    if (ED.img) out.image = await new Promise(async (res) => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.readAsDataURL(await (await fetch(ED.img)).blob()); });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(out)], { type: "application/json" }));
+    a.download = `${(out.name || "floor plan").replace(/[^\w\- ·]+/g, "").replace(" · ", " - ")}.floorplan.json`;
+    document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  }
+  async function edImport(file) {
+    let data;
+    try { data = JSON.parse(await file.text()); } catch { return toast("That file isn't a floor plan file.", false); }
+    const L = data.layout || data;
+    if (!Array.isArray(L.items) || !L.width || !L.height) return toast("That file isn't a floor plan file.", false);
+    if (ED.L.items.length && !(await confirmBox("Replace this floor plan?",
+      `Everything currently drawn on this floor is replaced by “${data.name || file.name}” (${L.items.filter((i) => i.type === "cube").length} cubes). Cubes with the same number keep their bookings. Nothing is saved until you click Save floor plan.`,
+      "Replace", "Cancel"))) return;
+    edPush();
+    // reuse existing spaces by number so their bookings carry over
+    const byNum = new Map(ED.L.items.filter((i) => i.type === "cube" && i.seat_id).map((i) => [String(i.number).toLowerCase(), i.seat_id]));
+    ED.L = { width: L.width, height: L.height, outline: L.outline || [], show_image: L.show_image !== false, image_opacity: L.image_opacity ?? 0.35,
+      items: L.items.map(({ seat_id, ...i }) => ({ ...i, ...(i.type === "cube" && byNum.has(String(i.number).toLowerCase()) ? { seat_id: byNum.get(String(i.number).toLowerCase()) } : {}), _k: edKey() })) };
+    ED.sel.clear(); ED.dirty = true;
+    if (typeof data.image === "string" && data.image.startsWith("data:image/")) {
+      try { await edUploadImage(await (await fetch(data.image)).blob()); } catch (er) { toast(er.message, false); }
+    }
+    $("edShowImg").checked = ED.L.show_image !== false; $("edOpacity").value = Math.round(ED.L.image_opacity * 100);
+    edRender(); toast(`Loaded ${ED.L.items.filter((i) => i.type === "cube").length} cubes · check it, then Save floor plan`);
   }
   async function edSave(confirmRemove = false) {
     const L = ED.L;
     const body = { width: L.width, height: L.height, show_image: L.show_image !== false, image_opacity: L.image_opacity ?? 0.35, confirm_remove: confirmRemove,
+      outline: L.outline || [],
       items: L.items.map(({ _k, ...rest }) => rest) };
     const msg = $("edMsg");
     try {

@@ -162,3 +162,7 @@ hashes. Serve it over HTTPS (for example behind a reverse proxy) if people sign 
 ### Booking for someone without an account
 
 Admins, booking agents and group admins can pick **Someone without an account…** under *Book for*, type the person's name, and choose their organization (it starts as your own and can be changed; group admins can only choose the organizations they manage). The organization decides which cubes the guest can use, and per-person limits apply to the guest's name. Guest bookings are marked *guest* on the plan, roster, reservations and CSV export, with who booked them. If the person signs up later, an admin can use **Link guest bookings** in Admin › Users to move them onto the new account.
+
+### Floor plan files (import / export)
+
+In the floor plan editor, **Export** downloads the floor as a `.floorplan.json` file (layout, building outline and tracing image), and **Import…** loads one onto any floor that isn't the original drawing. Cubes with the same number as existing ones keep their bookings; nothing changes until you click **Save floor plan**. Wide floors get larger room and cube labels so they stay readable when the whole floor is shown.
