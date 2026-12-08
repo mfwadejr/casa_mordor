@@ -907,6 +907,33 @@
     pzApply();
   }
 
+  // ----- Building / Floor filter used across Admin pages -----
+  // all: offer "All buildings / All floors"; otherwise always a specific floor
+  function whereFilter(prefix, { all = true, onChange } = {}) {
+    const b = $(prefix + "Bld"), f = $(prefix + "Flr");
+    const fill = () => {
+      const keepB = b.value, keepF = f.value, one = state.locations.length < 2;
+      b.innerHTML = (all ? `<option value="">All buildings</option>` : "") + state.locations.map((l) => `<option value="${l.id}">${esc(l.name)}</option>`).join("");
+      b.value = state.locations.some((l) => l.id === keepB) ? keepB : (all && !one ? "" : (curFloor()?.location.id || state.locations[0]?.id || ""));
+      const loc = state.locations.find((l) => l.id === b.value);
+      f.innerHTML = (all ? `<option value="">All floors</option>` : "") + (loc ? loc.floors.map((x) => `<option value="${x.id}">${esc(x.name)}${x.plan ? "" : " (no plan yet)"}</option>`).join("") : "");
+      f.value = loc && loc.floors.some((x) => x.id === keepF) ? keepF
+        : (all ? "" : (loc?.floors.find((x) => x.id === state.floorId)?.id || loc?.floors.find((x) => x.plan)?.id || loc?.floors[0]?.id || ""));
+      const bw = b.closest("label"), fw = f.closest("label");
+      if (bw) bw.hidden = one; if (fw) fw.hidden = !loc;
+    };
+    if (!b.dataset.wired) {
+      b.dataset.wired = "1";
+      b.addEventListener("change", () => { f.value = ""; fill(); onChange?.(); });
+      f.addEventListener("change", () => onChange?.());
+    }
+    fill();
+    return { loc: () => b.value, floor: () => f.value };
+  }
+  // seats in a building/floor scope
+  const seatsIn = (lid, fid) => Object.values(state.seats).filter((x) => fid ? x.floor_id === fid
+    : lid ? floorById(x.floor_id)?.location.id === lid : true).map((x) => x.id).sort((a, b) => dn(a).localeCompare(dn(b), undefined, { numeric: true }));
+
   // ----- Admin › Locations -----
   function renderLocations() {
     const box = $("locList"), one = state.locations.length <= 1;
@@ -986,7 +1013,11 @@
     `<option value="">${none}</option>` + state.orgs.map((o) => `<option value="${o.id}" ${o.id === sel ? "selected" : ""}>${esc(o.name)}</option>`).join("");
 
   function renderSpaces() {
-    const ids = PLAN_SPACES.filter((s) => s.id).map((s) => s.id).sort();
+    const sw = whereFilter("sp", { all: false, onChange: () => { state.sel.clear(); renderSpaces(); paintMini(); } });
+    state.spFloor = sw.floor();
+    const ids = seatsIn(null, sw.floor());
+    const fl = floorById(sw.floor());
+    $("spCount").textContent = fl ? `${ids.length} space${ids.length === 1 ? "" : "s"} on ${fl.name}` : "";
     const tb = $("spacesTbl").querySelector("tbody");
     tb.innerHTML = ids.map(spaceRowHtml).join("");
     tb.querySelectorAll("tr").forEach(wireSpaceRow);
@@ -1117,7 +1148,9 @@
     }
   }
   function paintMini() {
-    const svg = $("miniPlan");
+    const svg = $("miniPlan"), drawn = isDrawn(floorById(state.spFloor));
+    svg.style.display = drawn ? "" : "none"; $("miniEmpty").hidden = drawn;
+    if (!drawn) return;
     if (!svg.firstChild) {
       drawPlan(svg, "m");
       svg.addEventListener("click", (e) => {
@@ -1139,23 +1172,31 @@
   }
 
   // ----- organizations admin -----
-  const allSpaceIds = () => PLAN_SPACES.filter((s) => s.id).map((s) => s.id).sort();
+  const allSpaceIds = () => seatsIn(null, null);
   const orgSpaceIds = (oid) => allSpaceIds().filter((id) => state.seats[id]?.org_id === oid);
+  // cubes grouped by floor (in building / floor order)
+  const byFloor = (ids) => allFloors().map((f) => ({ f, ids: ids.filter((id) => state.seats[id]?.floor_id === f.id) })).filter((g) => g.ids.length);
+  const floorLabel = (f) => (state.locations.length > 1 ? `${f.location.name} · ${f.name}` : f.name);
   const orgSpaceChips = (oid) => {
-    const ids = orgSpaceIds(oid);
-    return ids.length ? `<span class="sp-chips">${ids.map((id) => `<span class="sp-chip">${dn(id)}</span>`).join("")}</span>` : `<span class="muted-sm">None</span>`;
+    const groups = byFloor(orgSpaceIds(oid)), many = groups.length > 1 || state.locations.length > 1;
+    return groups.length ? groups.map((g) => `<span class="sp-chips">${many ? `<span class="sp-where">${esc(floorLabel(g.f))}</span>` : ""}${g.ids.map((id) => `<span class="sp-chip">${dn(id)}</span>`).join("")}</span>`).join("")
+      : `<span class="muted-sm">None</span>`;
   };
   // pick one or many cubes for an organization
   async function chooseOrgSpaces(oid) {
     const o = state.orgById[oid];
-    const chips = allSpaceIds().map((id) => {
+    const chip = (id) => {
       const cur = state.seats[id]?.org_id, other = cur && cur !== oid ? state.orgById[cur] : null;
       const on = cur === oid;
       return `<button type="button" class="opick sp-pick${on ? " on" : ""}" data-sid="${id}" aria-pressed="${on}" style="--c:${o.color}"
         title="${other ? `Now belongs to ${esc(other.name)}; choosing it moves it to ${esc(o.name)}` : dn(id)}">${dn(id)}${other ? `<i class="org-dot" style="background:${other.color}" aria-label="${esc(other.name)}"></i>` : ""}<span class="tick">✓</span></button>`;
-    }).join("");
+    };
+    // one section per floor that has cubes
+    const groups = byFloor(allSpaceIds());
+    const chips = groups.map((g) => `${groups.length > 1 ? `<div class="sp-group-h">${esc(floorLabel(g.f))}</div>` : ""}<div class="org-picker sp-grid">${g.ids.map(chip).join("")}</div>`).join("")
+      || `<p class="muted">No cubes yet. Floors get cubes when their plan is drawn.</p>`;
     const html = `<form class="org-sp-form"><p class="hint" style="margin-top:0">Click the spaces that belong to <b>${esc(o.name)}</b>. A coloured dot means the space belongs to another organization now; choosing it moves it here.</p>
-      <div class="org-picker sp-grid" id="ospGrid">${chips}</div>
+      <div id="ospGrid" class="sp-groups">${chips}</div>
       <div class="picker-tools"><button type="button" class="linkish" data-sp="free">Select all unassigned</button><button type="button" class="linkish" data-sp="none">Clear</button><span class="sp-count" id="ospCount"></span></div>
       <div class="form-msg" id="ospMsg" role="alert"></div><button type="submit" hidden></button></form>`;
     const picked = () => [...document.querySelectorAll("#ospGrid .sp-pick.on")].map((b) => b.dataset.sid);
@@ -1331,7 +1372,7 @@
               <p class="hint">They'll be treated as a member of these organizations: they can book their spaces even when spaces are restricted, and they get members' priority.</p></div>
             <div class="form-msg" id="euMsg" role="alert"></div></div>
             <div class="eu-preview">
-              <div class="lbl">What ${esc(u.first_name)} can book <span class="opt">(updates as you change things)</span></div>
+              <div class="lbl">What ${esc(u.first_name)} can book${(() => { const f = allFloors().find((x) => x.plan === "builtin"); return f ? ` · ${esc(floorLabel(f))}` : ""; })()} <span class="opt">(updates as you change things)</span></div>
               <div class="seg sm" id="euWhen"><button type="button" data-d="0" class="on">Today</button><button type="button" data-d="1">Tomorrow</button><button type="button" data-d="7">In a week</button></div>
               <svg id="euPlan" class="eu-plan" role="img" aria-label="Floor plan preview"></svg>
               <ul class="legend eu-legend"><li><span class="acc-sw yours">★</span>Their organization</li><li><span class="acc-sw locked">🔒</span>Faded = can't book</li></ul>
@@ -1424,13 +1465,17 @@
 
   function resQuery() {
     const p = new URLSearchParams({ from: $("rfFrom").value, to: $("rfTo").value });
+    if ($("rfFlr").value) p.set("floor_id", $("rfFlr").value); else if ($("rfBld").value) p.set("location_id", $("rfBld").value);
     if ($("rfSeat").value) p.set("seat", $("rfSeat").value);
     if ($("rfQ").value.trim()) p.set("q", $("rfQ").value.trim());
     return p.toString();
   }
   async function loadAdminRes() {
     if (!$("rfFrom").value) { $("rfFrom").value = state.cfg.today; $("rfTo").value = addDays(state.cfg.today, 30); }
-    $("rfSeat").innerHTML = `<option value="">All spaces</option>` + PLAN_SPACES.filter((s) => s.id).map((s) => s.id).sort().map((id) => `<option value="${id}" ${$("rfSeat").value === id ? "selected" : ""}>${dn(id)}</option>`).join("");
+    const rw = whereFilter("rf", { onChange: () => { $("rfSeat").value = ""; loadAdminRes(); } });
+    const keepSeat = $("rfSeat").value, inScope = seatsIn(rw.loc(), rw.floor());
+    $("rfSeat").innerHTML = `<option value="">All spaces</option>` + inScope.map((id) => `<option value="${id}">${dn(id)}${rw.floor() ? "" : ` · ${esc(whereOf(id))}`}</option>`).join("");
+    $("rfSeat").value = inScope.includes(keepSeat) ? keepSeat : "";
     let data;
     try { data = await api("/api/admin/reservations?" + resQuery()); } catch (e) { if (e.status !== 401) toast(e.message, false); return; }
     const tb = $("resTbl").querySelector("tbody");
@@ -1618,7 +1663,9 @@
     e?.preventDefault?.();
     if (!$("uTo").value) { $("uTo").value = state.cfg.today; $("uFrom").value = addDays(state.cfg.today, -29); }
     let u;
-    try { u = await api(`/api/admin/usage?from=${$("uFrom").value}&to=${$("uTo").value}&include_assigned=${$("uAssigned").checked ? 1 : 0}`); } catch (err) { if (err.status !== 401) toast(err.message, false); return; }
+    const uw = whereFilter("u", { onChange: () => loadUsage() });
+    const scope = uw.floor() ? `&floor_id=${uw.floor()}` : uw.loc() ? `&location_id=${uw.loc()}` : "";
+    try { u = await api(`/api/admin/usage?from=${$("uFrom").value}&to=${$("uTo").value}&include_assigned=${$("uAssigned").checked ? 1 : 0}${scope}`); } catch (err) { if (err.status !== 401) toast(err.message, false); return; }
     const busiest = [...u.by_weekday].sort((a, b) => b.hours - a.hours)[0];
     $("usageKpis").innerHTML = `
       <div class="kpi"><b>${u.overall_utilization}%</b><span>Avg utilization</span></div>

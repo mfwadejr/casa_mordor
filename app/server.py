@@ -1423,6 +1423,16 @@ class Handler(SimpleHTTPRequestHandler):
             conn.execute("DELETE FROM closures2 WHERE day=? AND location_id=?", (day, lid or ""))
         self.send_json(200, {"removed": day})
 
+    @staticmethod
+    def _scope(conn, q):
+        """Seat ids for a building/floor filter (?location_id= / ?floor_id=), or None for everything."""
+        if q.get("floor_id"):
+            return [r["id"] for r in conn.execute("SELECT id FROM seats WHERE floor_id=?", (q["floor_id"],))]
+        if q.get("location_id"):
+            return [r["id"] for r in conn.execute(
+                "SELECT s.id FROM seats s JOIN floors f ON f.id=s.floor_id WHERE f.location_id=?", (q["location_id"],))]
+        return None
+
     def _admin_query(self, q):
         start = parse_day(q.get("from") or today_local().isoformat(), "from date")
         end = parse_day(q.get("to") or (start + timedelta(days=30)).isoformat(), "to date")
@@ -1439,6 +1449,10 @@ class Handler(SimpleHTTPRequestHandler):
             args += [like, like, like, like]
         sql += " ORDER BY day, start_min, seat_id LIMIT 5000"
         with db() as conn:
+            ids = self._scope(conn, q)
+            if ids is not None:
+                sql = sql.replace(" ORDER BY", f" AND seat_id IN ({','.join('?' * len(ids)) or 'NULL'}) ORDER BY")
+                args += ids
             return start, end, conn.execute(sql, args).fetchall()
 
     def admin_reservations(self, q):
@@ -1484,22 +1498,24 @@ class Handler(SimpleHTTPRequestHandler):
         if end < start or (end - start).days > 366:
             raise ApiError(400, "Invalid date range.")
         with db() as conn:
-            cfg = get_settings(conn)
-            closed = {r["day"] for r in conn.execute("SELECT day FROM closures2 WHERE location_id=''")}
+            lid = q.get("location_id") or (conn.execute("SELECT location_id FROM floors WHERE id=?", (q["floor_id"],)).fetchone() or {"location_id": None})["location_id"] if q.get("floor_id") else q.get("location_id")
+            cfg = get_settings(conn, lid)   # that building's hours/weekends when filtered
+            closed = {r["day"] for r in conn.execute("SELECT day FROM closures2 WHERE location_id='' OR location_id=?", (lid or "",))}
             include_assigned = q.get("include_assigned") in ("1", "true", "yes")
             statuses = ("shared", "assigned") if include_assigned else ("shared",)
-            seats = conn.execute(f"SELECT * FROM seats WHERE status IN ({','.join('?' * len(statuses))}) ORDER BY sort",
-                                 statuses).fetchall()
+            ids = self._scope(conn, q)
+            scope_sql, scope_args = ("", []) if ids is None else (f" AND seat_id IN ({','.join('?' * len(ids)) or 'NULL'})", ids)
+            seats = conn.execute(f"SELECT * FROM seats WHERE status IN ({','.join('?' * len(statuses))})"
+                                 + scope_sql.replace("seat_id", "id") + " ORDER BY sort", (*statuses, *scope_args)).fetchall()
+            rng = (start.isoformat(), end.isoformat(), *scope_args)
             rows = conn.execute(
                 "SELECT seat_id, COUNT(*) n, SUM(end_min-start_min) mins, COUNT(DISTINCT COALESCE(user_id, email)) people "
-                "FROM reservations WHERE day BETWEEN ? AND ? GROUP BY seat_id",
-                (start.isoformat(), end.isoformat())).fetchall()
+                "FROM reservations WHERE day BETWEEN ? AND ?" + scope_sql + " GROUP BY seat_id", rng).fetchall()
             people = conn.execute(
-                "SELECT COUNT(DISTINCT COALESCE(user_id, email)) FROM reservations WHERE day BETWEEN ? AND ?",
-                (start.isoformat(), end.isoformat())).fetchone()[0]
+                "SELECT COUNT(DISTINCT COALESCE(user_id, email)) FROM reservations WHERE day BETWEEN ? AND ?" + scope_sql, rng).fetchone()[0]
             by_dow = conn.execute(
                 "SELECT strftime('%w', day) dow, SUM(end_min-start_min) mins FROM reservations "
-                "WHERE day BETWEEN ? AND ? GROUP BY dow", (start.isoformat(), end.isoformat())).fetchall()
+                "WHERE day BETWEEN ? AND ?" + scope_sql + " GROUP BY dow", rng).fetchall()
         open_days = 0
         d = start
         while d <= end:

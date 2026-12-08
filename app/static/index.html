@@ -176,6 +176,11 @@
         <!-- Spaces -->
         <div class="admin-sec" id="sec-spaces">
           <p class="sec-intro">Choose whether each space is <b>shared</b> (bookable), <b>assigned</b> to someone, or <b>out of service</b>, and which <b>organization</b> it belongs to. Tick spaces in the table, or click them on the plan, to change several at once.</p>
+          <div class="filters where-filters">
+            <label>Building<select id="spBld"></select></label>
+            <label>Floor<select id="spFlr"></select></label>
+            <span class="where-count" id="spCount"></span>
+          </div>
           <div class="bulk-bar" id="bulkBar">
             <span class="bulk-count" id="bulkCount">0 selected</span>
             <div class="bulk-group"><label>Organization</label><select id="bulkOrg"></select><button class="sm-btn save" id="bulkOrgApply">Apply</button></div>
@@ -183,7 +188,8 @@
             <button class="ghost-btn sm" id="bulkClear">Clear selection</button>
           </div>
           <div class="admin-split">
-            <div class="mini-plan-wrap"><svg id="miniPlan" viewBox="34 34 1112 786" aria-label="Floor plan status"></svg></div>
+            <div class="mini-plan-wrap"><svg id="miniPlan" viewBox="34 34 1112 786" aria-label="Floor plan status"></svg>
+              <div class="mini-empty" id="miniEmpty" hidden><b>No plan for this floor yet</b><span>Its cubes appear here once the plan is drawn.</span></div></div>
             <div class="table-wrap">
               <table class="tbl" id="spacesTbl">
                 <thead><tr><th class="chk"><input type="checkbox" id="selAll" aria-label="Select all spaces"></th><th>Space</th><th>Organization</th><th>Status</th><th>Assigned to</th><th>Note</th><th class="num">Upcoming</th><th></th></tr></thead>
@@ -229,6 +235,8 @@
           <form class="filters" id="resFilter">
             <label>From<input type="date" id="rfFrom"></label>
             <label>To<input type="date" id="rfTo"></label>
+            <label>Building<select id="rfBld"></select></label>
+            <label>Floor<select id="rfFlr"></select></label>
             <label>Space<select id="rfSeat"><option value="">All spaces</option></select></label>
             <label class="grow">Search<input id="rfQ" placeholder="Name, username or organization"></label>
             <button class="primary-btn" type="submit">Apply</button>
@@ -340,6 +348,8 @@
           <form class="filters" id="usageForm">
             <label>From<input type="date" id="uFrom"></label>
             <label>To<input type="date" id="uTo"></label>
+            <label>Building<select id="uBld"></select></label>
+            <label>Floor<select id="uFlr"></select></label>
             <label class="switch"><input type="checkbox" id="uAssigned"><span class="track" aria-hidden="true"></span>Include assigned spaces</label>
             <button class="primary-btn" type="submit">Run report</button>
           </form>
