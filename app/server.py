@@ -214,9 +214,9 @@ def init_db():
             row = conn.execute("SELECT value FROM settings WHERE key='site_name'").fetchone()
             name = (json.loads(row["value"]) if row else "") or "Casa Mordor"
             lid = secrets.token_hex(6)
-            conn.execute("INSERT INTO locations VALUES (?,?,0)", (lid, name))
-            conn.execute("INSERT INTO floors VALUES (?,?,?,?,?)", (secrets.token_hex(6), lid, "Floor 1", 1, None))
-            conn.execute("INSERT INTO floors VALUES (?,?,?,?,?)", (secrets.token_hex(6), lid, "Floor 2", 2, "builtin"))
+            conn.execute("INSERT INTO locations (id, name, sort) VALUES (?,?,0)", (lid, name))
+            conn.execute("INSERT INTO floors (id, location_id, name, sort, plan) VALUES (?,?,?,?,?)", (secrets.token_hex(6), lid, "Floor 1", 1, None))
+            conn.execute("INSERT INTO floors (id, location_id, name, sort, plan) VALUES (?,?,?,?,?)", (secrets.token_hex(6), lid, "Floor 2", 2, "builtin"))
         builtin = conn.execute("SELECT id FROM floors WHERE plan='builtin' ORDER BY sort LIMIT 1").fetchone()
         bf = builtin["id"] if builtin else None
         for i, sid in enumerate(ALL_SPACES):
@@ -1161,8 +1161,8 @@ class Handler(SimpleHTTPRequestHandler):
             else:
                 lid = secrets.token_hex(6)
                 n = conn.execute("SELECT COALESCE(MAX(sort), 0) + 1 FROM locations").fetchone()[0]
-                conn.execute("INSERT INTO locations VALUES (?,?,?)", (lid, name, n))
-                conn.execute("INSERT INTO floors VALUES (?,?,?,?,?)", (secrets.token_hex(6), lid, "Floor 1", 1, None))
+                conn.execute("INSERT INTO locations (id, name, sort) VALUES (?,?,?)", (lid, name, n))
+                conn.execute("INSERT INTO floors (id, location_id, name, sort, plan) VALUES (?,?,?,?,?)", (secrets.token_hex(6), lid, "Floor 1", 1, None))
             out = location_list(conn)
         self.send_json(200, {"id": lid, "locations": out})
 
@@ -1203,7 +1203,7 @@ class Handler(SimpleHTTPRequestHandler):
             else:
                 fid = secrets.token_hex(6)
                 n = conn.execute("SELECT COALESCE(MAX(sort), 0) + 1 FROM floors WHERE location_id=?", (lid,)).fetchone()[0]
-                conn.execute("INSERT INTO floors VALUES (?,?,?,?,?)", (fid, lid, name, n, None))
+                conn.execute("INSERT INTO floors (id, location_id, name, sort, plan) VALUES (?,?,?,?,?)", (fid, lid, name, n, None))
             out = location_list(conn)
         self.send_json(200, {"id": fid, "locations": out})
 
