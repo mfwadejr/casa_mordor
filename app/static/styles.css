@@ -628,7 +628,7 @@ body.modal-open { overflow: hidden; }
 .acc-sw.open { background: var(--free); border-color: var(--free-stroke); }
 .acc-sw.locked { opacity: .7; }
 .access-legend .acc-for { color: #8a5a00; font-size: 12px; }
-.tip-acc { display: inline-block; margin-top: 3px; font-size: 11.5px; } .tip-acc.yours { color: #ffd76a; } .tip-acc.locked { color: #ffb4a8; } .tip-acc.open { color: #9fe3c8; }
+
 
 /* ---------- Users > Edit: live "what they can book" preview ---------- */
 #infoModal .modal.wide { width: min(900px, calc(100vw - 32px)); max-width: none; }
@@ -668,3 +668,27 @@ body.modal-open { overflow: hidden; }
 .seat.acc-yours-desk .acc-mark circle { fill: #fff5db; stroke: #e7b93c; }
 .seat.acc-yours-desk .acc-mark text { fill: #b07800; font-size: 12px; font-weight: 700; }
 .legend-row.start { justify-content: flex-start; }
+
+/* plan tooltip: header, verdict, the day's schedule, hint */
+.tooltip .tip-h { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.tooltip .tip-h .tip-org { font-size: 11.5px; padding: 1px 7px 1px 6px; border-radius: 99px; background: rgba(255,255,255,.1); }
+.tooltip .tip-acc { margin-top: 7px; padding: 6px 8px; border-radius: 7px; display: flex; flex-direction: column; gap: 2px; font-size: 12px; line-height: 1.35; background: rgba(255,255,255,.06); border-left: 3px solid; }
+.tooltip .tip-acc b { font-weight: 700; }
+.tooltip .tip-acc span { color: rgba(255,255,255,.82); }
+.tooltip .tip-acc.yours { border-color: #e7b93c; } .tooltip .tip-acc.yours b { color: #ffd76a; }
+.tooltip .tip-acc.open { border-color: #4cc49a; } .tooltip .tip-acc.open b { color: #9fe3c8; }
+.tooltip .tip-acc.locked { border-color: #f08a7a; } .tooltip .tip-acc.locked b { color: #ffb4a8; }
+.tooltip .tip-sched { margin-top: 7px; font-size: 12px; line-height: 1.4; }
+.tooltip .tip-sched.muted { opacity: .6; }
+.tooltip .tip-lbl { display: block; font-size: 10px; text-transform: uppercase; letter-spacing: .07em; opacity: .65; margin-bottom: 1px; }
+.tooltip .tip-foot { margin-top: 6px; font-size: 11px; opacity: .6; }
+
+/* booking panel: who-can-book note and locked form */
+.org-note { display: flex; flex-direction: column; gap: 3px; }
+.org-note b { font-weight: 700; }
+.org-note span { display: inline; }
+.org-note.acc-yours { background: #fff8e6; border: 1px solid #f1d58a; color: #6b4600; }
+.org-note.acc-open { background: #eef8f4; border: 1px solid #bfe3d4; color: #1d5b45; }
+.org-note.acc-locked { background: #fdeeee; border: 1px solid #f0b4b4; color: #8a1f1f; }
+#bookForm.locked .row.two, #bookForm.locked .quick, #bookForm.locked label:has(#fNotes) { opacity: .4; pointer-events: none; }
+.pill.locked { background: #eef0f4; color: #5b6472; }

@@ -446,7 +446,7 @@ def validate_booking(conn, p, user, by_admin=False, total_minutes=None, continua
     cfg = get_settings(conn)
     seat_id = str(p.get("seat_id", "")).upper().strip()
     name = f"{user['first_name']} {user['last_name']}"
-    dept = str(p.get("department", "")).strip()[:80]
+    dept = (str(p.get("department", "")).strip() or (user["org"] or "").strip())[:80]   # defaults to the person's organization
     notes = str(p.get("notes", "")).strip()[:500]
     start, end = str(p.get("start", "")).strip(), str(p.get("end", "")).strip()
 
