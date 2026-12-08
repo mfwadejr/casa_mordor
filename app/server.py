@@ -259,6 +259,7 @@ def init_db():
         fix_first_floor_desks(conn)
         upgrade_second_floor(conn)
         bookable_conference_rooms(conn)
+        fix_second_floor_t217(conn)
 
 
 SEED_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "seed")
@@ -375,6 +376,25 @@ def bookable_conference_rooms(conn):
         if changed:
             conn.execute("UPDATE floors SET layout=? WHERE id=?", (json.dumps(L), f["id"]))
     conn.execute("INSERT OR REPLACE INTO settings VALUES ('conference_rooms_v1', ?)", (json.dumps(added),))
+
+
+def fix_second_floor_t217(conn):
+    """One time: T217 on Second Floor reaches down to the bottom of conference room T216 (it stopped short)."""
+    if conn.execute("SELECT 1 FROM settings WHERE key='second_floor_t217_v1'").fetchone():
+        return
+    fixed = 0
+    for f in conn.execute("SELECT id, layout FROM floors WHERE plan='drawn' AND layout IS NOT NULL").fetchall():
+        try:
+            L = json.loads(f["layout"])
+        except ValueError:
+            continue
+        rooms = {i.get("label"): i for i in L.get("items", []) if i.get("type") == "room"}
+        a, b = rooms.get("T217"), rooms.get("T216")
+        if not a or not b or abs(a["h"] - 166.1) > 1 or abs(a["y"] - b["y"]) > 1:   # only the shipped shape
+            continue
+        a["h"] = round(b["y"] + b["h"] - a["y"], 1)
+        conn.execute("UPDATE floors SET layout=? WHERE id=?", (json.dumps(L), f["id"])); fixed += 1
+    conn.execute("INSERT OR REPLACE INTO settings VALUES ('second_floor_t217_v1', ?)", (json.dumps(fixed),))
 
 
 def seed_first_floor(conn):
