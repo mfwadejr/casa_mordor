@@ -327,6 +327,12 @@
     return gaps[0] || null;
   }
 
+  // the plan's colours are judged against the toolbar's time window, so the legend says which window
+  function paintLegendWindow() {
+    if (!state.winStart || !state.winEnd) return;
+    const t = ` ${fmt12(state.winStart)}–${fmt12(state.winEnd)}`;
+    document.querySelectorAll(".lg-win").forEach((e) => { e.textContent = t; });
+  }
   function seatStatus(id) { return rangeStatus(id, toMin(state.winStart), toMin(state.winEnd)); }
   // free / partial / booked for a time range on the viewed day
   function rangeStatus(id, ws, we) {
@@ -419,6 +425,7 @@
   const rosterStar = (id) => access(showAccessFor(), id)?.k === "yours" ? `<span class="rstar" title="${showAccessFor()?.id === state.user?.id ? "Your" : "Their"} organization's space (priority)">★</span>` : "";
 
   function renderPlan() {
+    paintLegendWindow();
     const f = curFloor(), drawn = isDrawn(f);
     $("plan").style.display = drawn ? "" : "none"; $("zoomCtl").hidden = !drawn; $("planEmpty").hidden = drawn;
     document.querySelector("#view-book .legends").hidden = !drawn;
