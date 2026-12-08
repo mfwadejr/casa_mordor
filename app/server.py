@@ -66,13 +66,17 @@ def set_tz(name):
         _tz = ZoneInfo(name)
 
 
-def now_local():
-    """Current wall-clock time in the configured zone (naive, like the rest of the app)."""
-    return datetime.now(_tz).replace(tzinfo=None)
+def now_local(tz=None):
+    """Current wall-clock time in the configured zone, or a building's zone (naive, like the rest of the app)."""
+    try:
+        zone = ZoneInfo(tz) if tz else _tz
+    except (ZoneInfoNotFoundError, ValueError):
+        zone = _tz
+    return datetime.now(zone).replace(tzinfo=None)
 
 
-def today_local():
-    return now_local().date()
+def today_local(tz=None):
+    return now_local(tz).date()
 
 
 DEFAULT_SETTINGS = {
@@ -99,6 +103,10 @@ DEFAULT_SETTINGS = {
     "site_name": "West Wing",
     "timezone": DEFAULT_TZ,           # all dates and times (booking hours, "today") use this zone
 }
+# rules that can be set per building (overrides on top of the all-buildings defaults)
+PER_BUILDING = ["timezone", "open_hour", "close_hour", "slot_minutes", "weekends_open", "allow_past_times", "shifts",
+                "max_days_ahead", "max_hours_per_booking", "max_upcoming_per_person", "allow_multiple_per_person",
+                "restrict_org_spaces", "outsider_days_ahead", "own_org_first"]
 SETTING_RULES = {
     "open_hour": (int, 0, 23), "close_hour": (int, 1, 24),
     "slot_minutes": (int, 15, 60), "max_days_ahead": (int, 1, 365),
@@ -188,6 +196,14 @@ def init_db():
             # JSON list of organization ids this person may also book as a member
             conn.execute("ALTER TABLE users ADD COLUMN extra_orgs TEXT NOT NULL DEFAULT '[]'")
         conn.execute("DELETE FROM user_sessions WHERE expires < ?", (time.time(),))
+        lcols = {r["name"] for r in conn.execute("PRAGMA table_info(locations)")}
+        if "settings" not in lcols:   # this building's rule overrides (JSON)
+            conn.execute("ALTER TABLE locations ADD COLUMN settings TEXT NOT NULL DEFAULT '{}'")
+        # closures per building ('' = all buildings)
+        conn.execute("CREATE TABLE IF NOT EXISTS closures2 (day TEXT NOT NULL, location_id TEXT NOT NULL DEFAULT '', "
+                     "reason TEXT, PRIMARY KEY (day, location_id))")
+        if not conn.execute("SELECT 1 FROM closures2").fetchone():
+            conn.execute("INSERT OR IGNORE INTO closures2 (day, location_id, reason) SELECT day, '', reason FROM closures")
         # ----- locations & floors: the original drawing is the "builtin" plan of one floor -----
         scols = {r["name"] for r in conn.execute("PRAGMA table_info(seats)")}
         if "floor_id" not in scols:
@@ -224,11 +240,34 @@ def init_db():
             conn.execute("INSERT OR IGNORE INTO settings VALUES (?,?)", (k, json.dumps(v)))
 
 
-def get_settings(conn):
+def get_settings(conn, location_id=None):
+    """All-buildings settings; with a location, that building's overrides applied on top."""
     s = dict(DEFAULT_SETTINGS)
     for r in conn.execute("SELECT key, value FROM settings"):
         s[r["key"]] = json.loads(r["value"])
+    if location_id:
+        s.update(location_overrides(conn, location_id))
     return s
+
+
+def location_overrides(conn, location_id):
+    row = conn.execute("SELECT settings FROM locations WHERE id=?", (location_id,)).fetchone()
+    try:
+        o = json.loads(row["settings"]) if row and row["settings"] else {}
+    except (ValueError, TypeError):
+        o = {}
+    return {k: v for k, v in o.items() if k in PER_BUILDING}
+
+
+def seat_location(conn, seat_id):
+    r = conn.execute("SELECT f.location_id FROM seats s JOIN floors f ON f.id=s.floor_id WHERE s.id=?", (seat_id,)).fetchone()
+    return r["location_id"] if r else None
+
+
+def closure_for(conn, day, location_id):
+    """A closure that applies to this building on this day (building-specific or all buildings)."""
+    return conn.execute("SELECT reason FROM closures2 WHERE day=? AND (location_id='' OR location_id=?) "
+                        "ORDER BY location_id DESC LIMIT 1", (day, location_id or "")).fetchone()
 
 
 def seat_dict(r):
@@ -484,7 +523,6 @@ def clean_shifts(v):
 def validate_booking(conn, p, user, by_admin=False, total_minutes=None, continuation=False):
     """Check a booking for `user`. by_admin: an administrator is booking it (for anyone),
     so organization restrictions, the priority window and per-person limits don't apply."""
-    cfg = get_settings(conn)
     seat_id = str(p.get("seat_id", "")).upper().strip()
     name = f"{user['first_name']} {user['last_name']}"
     dept = (str(p.get("department", "")).strip() or (user["org"] or "").strip())[:80]   # defaults to the person's organization
@@ -494,6 +532,9 @@ def validate_booking(conn, p, user, by_admin=False, total_minutes=None, continua
     seat = conn.execute("SELECT * FROM seats WHERE id=?", (seat_id,)).fetchone()
     if not seat or seat["status"] != "shared":
         raise ApiError(400, "That space is not available for reservation.")
+    loc = seat_location(conn, seat_id)
+    cfg = get_settings(conn, loc)   # this building's rules
+    tz = cfg["timezone"]
     is_admin = full_booker(user) or by_admin
     elevated = is_admin or bool(user["can_book_any"])          # "Book any space" role or admin
     d = parse_day(p.get("date", ""))
@@ -508,14 +549,14 @@ def validate_booking(conn, p, user, by_admin=False, total_minutes=None, continua
                 raise ApiError(400, f"{dn(seat_id)} is reserved for {org['name']}. "
                                     f"Ask an administrator if you need to book it.")
             # priority: members get first pick; others may only book close to the date
-            ahead = (d - today_local()).days
+            ahead = (d - today_local(tz)).days
             if not is_admin and ahead > cfg["outsider_days_ahead"]:
                 n = cfg["outsider_days_ahead"]
                 when = "on the day" if n == 0 else ("the day before or on the day" if n == 1 else f"up to {n} days ahead")
                 opens = (d - timedelta(days=n)).strftime("%a %b %-d")
                 raise ApiError(400, f"{dn(seat_id)} belongs to {org['name']}, whose members get priority. "
                                     f"Others can book it {when} (from {opens}).")
-    today = today_local()
+    today = today_local(tz)
     if d < today:
         raise ApiError(400, "Reservations can't be made for past dates.")
     # continuation = the after-midnight half of an overnight shift; it belongs to the day the shift starts
@@ -523,7 +564,7 @@ def validate_booking(conn, p, user, by_admin=False, total_minutes=None, continua
         raise ApiError(400, f"Reservations open {cfg['max_days_ahead']} days in advance.")
     if d.weekday() >= 5 and not cfg["weekends_open"] and not continuation:
         raise ApiError(400, "The floor is open Monday through Friday.")
-    closed = None if continuation else conn.execute("SELECT reason FROM closures WHERE day=?", (d.isoformat(),)).fetchone()
+    closed = None if continuation else closure_for(conn, d.isoformat(), loc)
     if closed:
         raise ApiError(400, f"The office is closed that day{': ' + closed['reason'] if closed['reason'] else ''}.")
     if not TIME_RE.match(start) or not TIME_RE.match(end):
@@ -539,7 +580,7 @@ def validate_booking(conn, p, user, by_admin=False, total_minutes=None, continua
     if cfg["max_hours_per_booking"] and not elevated and (total_minutes or (e - s)) > cfg["max_hours_per_booking"] * 60:
         raise ApiError(400, f"Reservations are limited to {cfg['max_hours_per_booking']} hours.")
     if d == today and not cfg["allow_past_times"]:
-        now = now_local()
+        now = now_local(tz)
         if e <= now.hour * 60 + now.minute:
             raise ApiError(400, "That time window has already passed. An administrator can allow booking "
                                 "earlier times today in Booking rules.")
@@ -548,7 +589,7 @@ def validate_booking(conn, p, user, by_admin=False, total_minutes=None, continua
                          (user["id"], today.isoformat())).fetchone()[0]
         if n >= cfg["max_upcoming_per_person"]:
             raise ApiError(400, f"You can hold at most {cfg['max_upcoming_per_person']} upcoming reservations.")
-    return dict(seat_id=seat_id, name=name, department=dept, user_id=user["id"], elevated=elevated,
+    return dict(seat_id=seat_id, name=name, department=dept, user_id=user["id"], elevated=elevated, loc=loc,
                 username=user["username"], notes=notes, day=d.isoformat(), start_min=s, end_min=e)
 
 
@@ -686,7 +727,7 @@ class Handler(SimpleHTTPRequestHandler):
                     return self.admin_add_closure(self.read_json())
                 m = re.fullmatch(r"/api/admin/closures/(\d{4}-\d{2}-\d{2})", path)
                 if method == "DELETE" and m:
-                    return self.admin_del_closure(m.group(1))
+                    return self.admin_del_closure(m.group(1), q.get("location_id", ""))
                 if method == "GET" and path == "/api/admin/reservations":
                     return self.admin_reservations(q)
                 m = re.fullmatch(r"/api/admin/reservations/([0-9a-f-]{36})", path)
@@ -734,9 +775,15 @@ class Handler(SimpleHTTPRequestHandler):
             seats = [seat_dict(r) for r in conn.execute("SELECT * FROM seats ORDER BY sort")]
             orgs = org_list(conn, with_managers=True)
             locations = location_list(conn)
+            for l in locations:   # each building's effective rules, plus its own "today"/"now"
+                ls = get_settings(conn, l["id"])
+                l["settings"] = ls; l["custom"] = sorted(location_overrides(conn, l["id"]))
+                l["open"], l["close"] = to_hhmm(ls["open_hour"] * 60), to_hhmm(ls["close_hour"] * 60)
+                l["today"] = today_local(ls["timezone"]).isoformat()
+                l["now"] = now_local(ls["timezone"]).isoformat(timespec="minutes")
             needs_setup = not conn.execute("SELECT 1 FROM users WHERE is_admin=1 AND disabled=0").fetchone()
             closures = [dict(r) for r in conn.execute(
-                "SELECT day, reason FROM closures WHERE day>=? ORDER BY day",
+                "SELECT day, location_id, reason FROM closures2 WHERE day>=? ORDER BY day, location_id",
                 ((today_local() - timedelta(days=31)).isoformat(),))]
         self.send_json(200, {
             "settings": cfg, "open": to_hhmm(cfg["open_hour"] * 60),
@@ -792,7 +839,7 @@ class Handler(SimpleHTTPRequestHandler):
                 end = end[:-2]
                 if not TIME_RE.match(end) or not TIME_RE.match(str(payload.get("start", ""))):
                     raise ApiError(400, "Please choose a start and end time.")
-                cfg = get_settings(conn)
+                cfg = get_settings(conn, seat_location(conn, str(payload.get("seat_id", "")).upper()))
                 if cfg["open_hour"] != 0 or cfg["close_hour"] != 24:
                     raise ApiError(400, "Overnight bookings need the floor open around the clock. An administrator "
                                         "can set Opens at 12:00 AM and Closes at midnight in Booking rules.")
@@ -822,7 +869,7 @@ class Handler(SimpleHTTPRequestHandler):
         window, say so before they take another organization's cube or an unassigned one.
         Suggest = they can confirm and go ahead; Require = refused (an admin/booking agent booking
         for them can still go ahead)."""
-        mode = get_settings(conn)["own_org_first"]
+        mode = get_settings(conn, parts[0].get("loc"))["own_org_first"]
         if not mode or full_booker(target) or not (target["org"] or "").strip():
             return
         own = conn.execute("SELECT id, name FROM organizations WHERE name=? COLLATE NOCASE", (target["org"].strip(),)).fetchone()
@@ -857,7 +904,7 @@ class Handler(SimpleHTTPRequestHandler):
             (b["seat_id"], b["day"], b["end_min"], b["start_min"])).fetchone()
         if clash:
             # Overlap only: back-to-back bookings (e.g. 09–12 then 12–17) are allowed.
-            cfg = get_settings(conn)
+            cfg = get_settings(conn, b.get("loc"))
             taken = conn.execute("SELECT start_min, end_min FROM reservations WHERE seat_id=? AND day=? "
                                  "ORDER BY start_min", (b["seat_id"], b["day"])).fetchall()
             gaps, cur = [], cfg["open_hour"] * 60
@@ -870,7 +917,7 @@ class Handler(SimpleHTTPRequestHandler):
             free = f" Still free that day: {', '.join(gaps)}." if gaps else " It's fully booked that day."
             raise ApiError(409, f"{dn(b['seat_id'])} is already reserved "
                            f"{to_hhmm(clash['start_min'])}–{to_hhmm(clash['end_min'])}.{free}")
-        dup = None if (get_settings(conn)["allow_multiple_per_person"] or b["elevated"]) else conn.execute(
+        dup = None if (get_settings(conn, b.get("loc"))["allow_multiple_per_person"] or b["elevated"]) else conn.execute(
             "SELECT seat_id, start_min, end_min FROM reservations "
             "WHERE user_id=? AND day=? AND start_min<? AND end_min>?",
             (b["user_id"], b["day"], b["end_min"], b["start_min"])).fetchone()
@@ -1328,33 +1375,52 @@ class Handler(SimpleHTTPRequestHandler):
                 if k == "timezone" and not _valid_tz(v):
                     raise ApiError(400, f"{v} isn't a time zone I recognise. Pick one from the list.")
             clean[k] = v
+        lid = p.get("location_id") or None
         with _db_lock, db() as conn:
-            merged = {**get_settings(conn), **clean}
+            if lid:
+                # one building: only the fields marked custom become overrides; the rest follow the defaults
+                if not conn.execute("SELECT 1 FROM locations WHERE id=?", (lid,)).fetchone():
+                    raise ApiError(404, "Building not found.")
+                custom = [k for k in (p.get("custom") or []) if k in PER_BUILDING and k in clean]
+                overrides = {k: clean[k] for k in custom}
+                merged = {**get_settings(conn), **overrides}
+            else:
+                merged = {**get_settings(conn), **clean}
             if merged["close_hour"] <= merged["open_hour"]:
                 raise ApiError(400, "Closing hour must be after opening hour.")
             if merged["slot_minutes"] not in (15, 30, 60):
                 raise ApiError(400, "Time increment must be 15, 30 or 60 minutes.")
-            for k, v in clean.items():
-                conn.execute("INSERT OR REPLACE INTO settings VALUES (?,?)", (k, json.dumps(v)))
-            if "timezone" in clean:
-                set_tz(clean["timezone"])
-            cfg = get_settings(conn)
+            if lid:
+                conn.execute("UPDATE locations SET settings=? WHERE id=?", (json.dumps(overrides), lid))
+            else:
+                for k, v in clean.items():
+                    conn.execute("INSERT OR REPLACE INTO settings VALUES (?,?)", (k, json.dumps(v)))
+                if "timezone" in clean:
+                    set_tz(clean["timezone"])
+            cfg = get_settings(conn, lid)
         self.send_json(200, {"settings": cfg})
 
     def admin_add_closure(self, p):
         d = parse_day(p.get("date", ""))
         reason = str(p.get("reason", "")).strip()[:80]
+        lid = str(p.get("location_id") or "")   # '' = all buildings
         with _db_lock, db() as conn:
-            n = conn.execute("SELECT COUNT(*) FROM reservations WHERE day=?", (d.isoformat(),)).fetchone()[0]
-            if n and not p.get("cancel_conflicts"):
-                raise ApiError(409, f"{n} reservation(s) exist on {d.isoformat()}.", conflicts=n)
-            cancelled = conn.execute("DELETE FROM reservations WHERE day=?", (d.isoformat(),)).rowcount
-            conn.execute("INSERT OR REPLACE INTO closures VALUES (?,?)", (d.isoformat(), reason))
-        self.send_json(201, {"closure": {"day": d.isoformat(), "reason": reason}, "cancelled": cancelled})
+            if lid and not conn.execute("SELECT 1 FROM locations WHERE id=?", (lid,)).fetchone():
+                raise ApiError(404, "Building not found.")
+            scope = ("SELECT r.id FROM reservations r WHERE r.day=?" if not lid else
+                     "SELECT r.id FROM reservations r JOIN seats s ON s.id=r.seat_id JOIN floors f ON f.id=s.floor_id "
+                     "WHERE r.day=? AND f.location_id=?")
+            ids = [r["id"] for r in conn.execute(scope, (d.isoformat(), lid) if lid else (d.isoformat(),))]
+            if ids and not p.get("cancel_conflicts"):
+                raise ApiError(409, f"{len(ids)} reservation(s) exist on {d.isoformat()}" + (" in that building." if lid else "."), conflicts=len(ids))
+            for rid in ids:
+                conn.execute("DELETE FROM reservations WHERE id=?", (rid,))
+            conn.execute("INSERT OR REPLACE INTO closures2 (day, location_id, reason) VALUES (?,?,?)", (d.isoformat(), lid, reason))
+        self.send_json(201, {"closure": {"day": d.isoformat(), "location_id": lid, "reason": reason}, "cancelled": len(ids)})
 
-    def admin_del_closure(self, day):
+    def admin_del_closure(self, day, lid=""):
         with _db_lock, db() as conn:
-            conn.execute("DELETE FROM closures WHERE day=?", (day,))
+            conn.execute("DELETE FROM closures2 WHERE day=? AND location_id=?", (day, lid or ""))
         self.send_json(200, {"removed": day})
 
     def _admin_query(self, q):
@@ -1419,7 +1485,7 @@ class Handler(SimpleHTTPRequestHandler):
             raise ApiError(400, "Invalid date range.")
         with db() as conn:
             cfg = get_settings(conn)
-            closed = {r["day"] for r in conn.execute("SELECT day FROM closures")}
+            closed = {r["day"] for r in conn.execute("SELECT day FROM closures2 WHERE location_id=''")}
             include_assigned = q.get("include_assigned") in ("1", "true", "yes")
             statuses = ("shared", "assigned") if include_assigned else ("shared",)
             seats = conn.execute(f"SELECT * FROM seats WHERE status IN ({','.join('?' * len(statuses))}) ORDER BY sort",

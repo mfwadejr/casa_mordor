@@ -1476,11 +1476,9 @@
       + rest.map((z) => `<option value="${esc(z)}">${esc(z.replace(/_/g, " "))}</option>`).join("");
   }
   function updateTzHint() {
-    const f = $("settingsForm"), tz = f.timezone.value, mine = Intl.DateTimeFormat().resolvedOptions().timeZone;
-    const server = state.cfg.now ? fmt12(state.cfg.now.slice(11, 16)) : "";
-    $("tzHint").innerHTML = `It's <b>${tzTime(tz)}</b> in this zone right now. The app's clock currently reads <b>${server}</b>`
-      + (state.cfg.timezone && state.cfg.timezone !== tz ? " (it changes when you save)." : ".")
-      + (mine && mine !== tz ? ` Your computer is set to ${esc(mine.replace(/_/g, " "))}.` : "");
+    const f = $("settingsForm"), tz = f.timezone.value, saved = rulesValues().timezone;
+    // live, from this computer's clock (it used to show the time the page was loaded)
+    $("tzHint").innerHTML = `It's <b>${tzTime(tz)}</b> there now.` + (saved && saved !== tz ? ` Bookings switch to this zone when you save.` : "");
   }
   // ----- shift editor (Booking rules) -----
   function shiftTimeOpts(v, isEnd) {
@@ -1509,67 +1507,109 @@
     $("shiftList").innerHTML = list.map(shiftRowHtml).join("");
     syncShiftRows();
   }
+  // ----- Booking rules: defaults for all buildings, or one building's overrides -----
+  const RULE_KEYS = ["timezone", "open_hour", "close_hour", "slot_minutes", "weekends_open", "allow_past_times", "shifts",
+    "max_days_ahead", "max_hours_per_booking", "max_upcoming_per_person", "allow_multiple_per_person",
+    "restrict_org_spaces", "outsider_days_ahead", "own_org_first"];
+  const CHECKS = { weekends_open: "weekends_open", allow_past_times: "allow_past_times", allow_multiple_per_person: "allow_multiple_per_person" };
+  const rulesLoc = () => state.locations.find((l) => l.id === state.rulesScope) || null;
+  const rulesValues = () => rulesLoc()?.settings || state.cfg._global.settings;
+  function setRule(k, v) {
+    const f = $("settingsForm");
+    if (k === "shifts") renderShiftEditor(v || []);
+    else if (k === "restrict_org_spaces") f.anyone_any_space.checked = !v;
+    else if (CHECKS[k]) f[k].checked = !!v;
+    else if (k === "timezone") { f.timezone.innerHTML = tzOptions(v); f.timezone.value = v; updateTzHint(); }
+    else f[k].value = String(v ?? "");
+  }
+  function readRule(k) {
+    const f = $("settingsForm");
+    if (k === "shifts") return [...document.querySelectorAll("#shiftList .shift-row")].map((r) => ({
+      name: r.querySelector("[data-sh=name]").value.trim(), start: r.querySelector("[data-sh=start]").value, end: r.querySelector("[data-sh=end]").value }));
+    if (k === "restrict_org_spaces") return f.anyone_any_space.checked ? 0 : 1;
+    if (CHECKS[k]) return f[k].checked ? 1 : 0;
+    return f[k].value;
+  }
+  // "Custom for this building" badge + "Use default" on fields that override the defaults
+  function paintCustom() {
+    const loc = rulesLoc();
+    document.querySelectorAll("#settingsForm .rf[data-key]").forEach((rf) => {
+      const k = rf.dataset.key, on = !!loc && state.rulesCustom.has(k);
+      rf.classList.toggle("custom", on);
+      rf.querySelector(".rf-badge")?.remove();
+      if (on) rf.insertAdjacentHTML("beforeend", `<div class="rf-badge"><span>Custom for ${esc(loc.name)}</span><button type="button" class="linkish" data-usedefault="${k}">Use default</button></div>`);
+    });
+  }
   function fillSettings() {
-    const f = $("settingsForm"), s = S();
+    const f = $("settingsForm");
+    $("rulesScope").innerHTML = `<option value="">All buildings (defaults)</option>` + state.locations.map((l) => `<option value="${l.id}">${esc(l.name)}${l.custom?.length ? ` · ${l.custom.length} custom` : ""}</option>`).join("");
+    if (state.rulesScope && !rulesLoc()) state.rulesScope = "";
+    $("rulesScope").value = state.rulesScope || "";
+    const loc = rulesLoc(), s = rulesValues(), g = state.cfg._global.settings;
+    state.rulesCustom = new Set(loc?.custom || []);
+    $("rulesScopeHint").innerHTML = loc
+      ? `${esc(loc.name)} follows the defaults except for fields marked <b>Custom</b>. Change a field to set it for this building only.`
+      : (state.locations.length > 1 ? "These apply to every building unless a building sets its own value." : "These apply to the whole site.");
+    document.querySelector("#settingsForm .global-only").hidden = !!loc;
     const hourOpts = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i).map((h) => `<option value="${h}">${fmt12(toHHMM(h * 60))}</option>`).join("");
     f.open_hour.innerHTML = hourOpts(0, 23); f.close_hour.innerHTML = hourOpts(1, 24);
-    for (const k of ["site_name", "roster_days", "week_start", "open_hour", "close_hour", "slot_minutes", "max_days_ahead", "max_hours_per_booking", "max_upcoming_per_person"]) f[k].value = s[k];
-    renderShiftEditor(s.shifts || []);
-    f.timezone.innerHTML = tzOptions(s.timezone); f.timezone.value = s.timezone; updateTzHint();
-    f.weekends_open.checked = !!s.weekends_open;
-    f.allow_past_times.checked = !!s.allow_past_times;
-    f.allow_multiple_per_person.checked = !!s.allow_multiple_per_person;
-    f.anyone_any_space.checked = !s.restrict_org_spaces;   // shown as "Anyone can book any space"
-    f.outsider_days_ahead.value = s.outsider_days_ahead;
-    f.own_org_first.value = String(s.own_org_first ?? 1);
-    f.allow_self_registration.checked = !!s.allow_self_registration;
+    for (const k of RULE_KEYS) setRule(k, s[k]);
+    for (const k of ["site_name", "roster_days", "week_start"]) f[k].value = g[k];
+    f.allow_self_registration.checked = !!g.allow_self_registration;
+    $("settingsSave").textContent = loc ? `Save rules for ${loc.name}` : "Save booking rules";
+    paintCustom();
     $("settingsMsg").textContent = ""; $("settingsMsg").className = "form-msg";
     f.classList.remove("dirty"); $("settingsReset").hidden = true;
   }
   async function saveSettings(e) {
     e.preventDefault();
-    const f = e.target, body = {};
-    for (const k of ["site_name", "roster_days", "week_start", "open_hour", "close_hour", "slot_minutes", "max_days_ahead", "max_hours_per_booking", "max_upcoming_per_person", "timezone"]) body[k] = f[k].value;
-    body.shifts = [...document.querySelectorAll("#shiftList .shift-row")].map((r) => ({
-      name: r.querySelector("[data-sh=name]").value.trim(), start: r.querySelector("[data-sh=start]").value, end: r.querySelector("[data-sh=end]").value }));
-    body.weekends_open = f.weekends_open.checked ? 1 : 0;
-    body.allow_past_times = f.allow_past_times.checked ? 1 : 0;
-    body.allow_multiple_per_person = f.allow_multiple_per_person.checked ? 1 : 0;
-    body.restrict_org_spaces = f.anyone_any_space.checked ? 0 : 1;
-    body.outsider_days_ahead = f.outsider_days_ahead.value;
-    body.own_org_first = f.own_org_first.value;
-    body.allow_self_registration = f.allow_self_registration.checked ? 1 : 0;
+    const f = e.target, body = {}, loc = rulesLoc();
+    for (const k of RULE_KEYS) body[k] = readRule(k);
+    if (loc) { body.location_id = loc.id; body.custom = [...state.rulesCustom]; }
+    else {
+      for (const k of ["site_name", "roster_days", "week_start"]) body[k] = f[k].value;
+      body.allow_self_registration = f.allow_self_registration.checked ? 1 : 0;
+    }
     const msg = $("settingsMsg");
     try {
       await api("/api/admin/settings", { method: "PUT", body: JSON.stringify(body) });
-      await reloadConfig(); state.rosterDays = +S().roster_days; await refresh();
+      await reloadConfig(); state.rosterDays = +state.cfg._global.settings.roster_days; await refresh();
       fillSettings(); msg.className = "form-msg ok"; msg.textContent = "Saved.";
-      toast("Booking rules updated");
+      toast(loc ? `Rules saved for ${loc.name}` : "Booking rules updated");
     } catch (err) { msg.className = "form-msg err"; msg.textContent = err.message; }
   }
 
   function renderClosures() {
-    $("clDate").min = state.cfg.today;
+    $("clDate").min = state.cfg._global.today;
+    const keep = $("clLoc").value;
+    $("clLoc").innerHTML = `<option value="">All buildings</option>` + state.locations.map((l) => `<option value="${l.id}">${esc(l.name)}</option>`).join("");
+    $("clLoc").value = state.locations.some((l) => l.id === keep) ? keep : "";
+    $("clLoc").closest("label").hidden = state.locations.length < 2;
+    const name = (lid) => (lid ? state.locations.find((l) => l.id === lid)?.name || "(removed building)" : "All buildings");
+    const today = state.cfg._global.today;
+    const list = (state.cfg._global.closures || []).slice().sort((a, b) => a.day.localeCompare(b.day) || (a.location_id || "").localeCompare(b.location_id || ""));
     const tb = $("closuresTbl").querySelector("tbody");
-    const list = Object.entries(state.closures).sort(([a], [b]) => a.localeCompare(b));
-    tb.innerHTML = list.length ? list.map(([d, r]) => `<tr class="${d < state.cfg.today ? "past" : ""}"><td>${fmtDate(d, { weekday: "short", month: "short", day: "numeric", year: "numeric" })}${d < state.cfg.today ? ' <span class="muted small">(past)</span>' : ""}</td><td>${esc(r)}</td><td><button class="sm-btn danger" data-del="${d}">Remove</button></td></tr>`).join("")
-      : `<tr class="empty"><td colspan="3">No closures scheduled.</td></tr>`;
+    tb.innerHTML = list.length ? list.map((c) => `<tr class="${c.day < today ? "past" : ""}"><td>${fmtDate(c.day, { weekday: "short", month: "short", day: "numeric", year: "numeric" })}${c.day < today ? ' <span class="muted small">(past)</span>' : ""}</td>
+      <td>${c.location_id ? esc(name(c.location_id)) : `<span class="all-bld">All buildings</span>`}</td><td>${esc(c.reason)}</td>
+      <td><button class="sm-btn danger" data-del="${c.day}" data-loc="${c.location_id || ""}">Remove</button></td></tr>`).join("")
+      : `<tr class="empty"><td colspan="4">No closures scheduled.</td></tr>`;
     tb.querySelectorAll("[data-del]").forEach((b) => b.addEventListener("click", async () => {
-      try { await api(`/api/admin/closures/${b.dataset.del}`, { method: "DELETE" }); toast("Closure removed"); await reloadConfig(); renderClosures(); refresh(); }
+      try { await api(`/api/admin/closures/${b.dataset.del}?location_id=${encodeURIComponent(b.dataset.loc)}`, { method: "DELETE" }); toast("Closure removed"); await reloadConfig(); renderClosures(); refresh(); }
       catch (e) { toast(e.message, false); }
     }));
   }
   async function addClosure(e, cancel = false) {
     e?.preventDefault?.();
-    const body = { date: $("clDate").value, reason: $("clReason").value, cancel_conflicts: cancel };
+    const body = { date: $("clDate").value, reason: $("clReason").value, location_id: $("clLoc").value, cancel_conflicts: cancel };
+    const where = body.location_id ? state.locations.find((l) => l.id === body.location_id)?.name : (state.locations.length > 1 ? "all buildings" : "");
     try {
       const r = await api("/api/admin/closures", { method: "POST", body: JSON.stringify(body) });
-      toast(`Closed ${fmtDate(body.date, { month: "short", day: "numeric" })}${r.cancelled ? ` · ${r.cancelled} reservation(s) cancelled` : ""}`);
+      toast(`Closed ${fmtDate(body.date, { month: "short", day: "numeric" })}${where ? ` · ${where}` : ""}${r.cancelled ? ` · ${r.cancelled} reservation(s) cancelled` : ""}`);
       $("clDate").value = ""; $("clReason").value = "";
       await reloadConfig(); renderClosures(); refresh();
     } catch (err) {
       if (err.status === 409 && err.data.conflicts) {
-        if (await confirmBox("Reservations exist that day", `${err.data.conflicts} reservation(s) on ${body.date} will be cancelled. People are not notified automatically.`, "Close day and cancel", "Go back")) return addClosure(null, true);
+        if (await confirmBox("Reservations exist that day", `${err.data.conflicts} reservation(s) on ${body.date}${where ? ` in ${where}` : ""} will be cancelled. People are not notified automatically.`, "Close day and cancel", "Go back")) return addClosure(null, true);
       } else toast(err.message, false);
     }
   }
@@ -1606,13 +1646,25 @@
   // Data loading
   // ------------------------------------------------------------------
   function applyConfig(cfg) {
+    // keep the all-buildings values; the current building's rules are layered on below
+    if (!cfg._global) cfg._global = { settings: cfg.settings, open: cfg.open, close: cfg.close, today: cfg.today, now: cfg.now,
+      timezone: cfg.timezone, slot_minutes: cfg.slot_minutes, max_days_ahead: cfg.max_days_ahead, closures: cfg.closures, loadedAt: Date.now() };
     state.cfg = cfg; state.seats = {}; state.bookable = new Set(); state.closures = {};
     state.locations = cfg.locations || [];
     for (const s of cfg.seats) state.seats[s.id] = s;
     state.floorId = chooseFloor();
     // only the current floor's cubes are on screen and bookable from the plan
     for (const s of cfg.seats) if (s.status === "shared" && s.floor_id === state.floorId) state.bookable.add(s.id);
-    for (const c of cfg.closures) state.closures[c.day] = c.reason || "";
+    // this building's rules (hours, time zone, shifts, limits) and closures
+    const loc = curFloor()?.location, g = cfg._global;
+    const ls = loc?.settings;
+    Object.assign(cfg, ls ? { settings: ls, open: loc.open, close: loc.close, today: loc.today, now: loc.now, timezone: ls.timezone,
+      slot_minutes: ls.slot_minutes, max_days_ahead: ls.max_days_ahead } : { settings: g.settings, open: g.open, close: g.close,
+      today: g.today, now: g.now, timezone: g.timezone, slot_minutes: g.slot_minutes, max_days_ahead: g.max_days_ahead });
+    for (const c of g.closures || []) if (!c.location_id || c.location_id === loc?.id) {
+      if (c.location_id || !(c.day in state.closures)) state.closures[c.day] = c.reason || "";
+    }
+
     state.orgs = cfg.organizations || []; state.orgById = Object.fromEntries(state.orgs.map((o) => [o.id, o]));
     if (state.orgFilter && !["__none", "__mine"].includes(state.orgFilter) && !state.orgById[state.orgFilter]) state.orgFilter = "";
     // booking-form organization list (keep the current choice)
@@ -1980,6 +2032,24 @@
     });
     $("shiftList").addEventListener("change", syncShiftRows);
     $("settingsForm").timezone.addEventListener("change", updateTzHint);
+    const markCustom = (e) => {
+      const rf = e.target.closest(".rf[data-key]"); if (!rf || !rulesLoc()) return;
+      if (!state.rulesCustom.has(rf.dataset.key)) { state.rulesCustom.add(rf.dataset.key); paintCustom(); }
+    };
+    $("settingsForm").addEventListener("input", markCustom); $("settingsForm").addEventListener("change", markCustom);
+    $("shiftList").addEventListener("click", markCustom);
+    $("addShift").addEventListener("click", markCustom);
+    $("settingsForm").addEventListener("click", (e) => {
+      const b = e.target.closest("[data-usedefault]"); if (!b) return;
+      const k = b.dataset.usedefault; state.rulesCustom.delete(k); setRule(k, state.cfg._global.settings[k]); paintCustom();
+      $("settingsForm").dispatchEvent(new Event("input"));
+    });
+    $("rulesScope").addEventListener("change", async (e) => {
+      const v = e.target.value;
+      if ($("settingsForm").classList.contains("dirty") && !(await confirmBox("Discard unsaved changes?", "You have unsaved booking rules.", "Discard changes", "Keep editing"))) { e.target.value = state.rulesScope || ""; return; }
+      state.rulesScope = v; fillSettings();
+    });
+    setInterval(() => { if (!$("sec-settings").hidden && state.view === "admin") updateTzHint(); }, 30000);
     $("fFor").addEventListener("change", () => { renderBookingAs(); if (state.selected) applySeatOrg(state.selected); $("formMsg").textContent = ""; renderPlan(); renderProposal(); });
     $("ownNote").addEventListener("click", (e) => {
       const b = e.target.closest("[data-own]"); if (!b) return;

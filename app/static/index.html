@@ -245,48 +245,69 @@
 
         <!-- Settings -->
         <div class="admin-sec" id="sec-settings" hidden>
-          <form id="settingsForm" class="settings-grid">
-            <fieldset>
-              <legend>General</legend>
-              <label>Site / area name<input name="site_name" maxlength="60"></label>
-              <label>Default roster range (days)<input name="roster_days" type="number" min="1" max="31"></label>
-              <label>First day of the week<select name="week_start"><option value="0">Sunday</option><option value="1">Monday</option><option value="2">Tuesday</option><option value="3">Wednesday</option><option value="4">Thursday</option><option value="5">Friday</option><option value="6">Saturday</option><option value="-1">The selected date</option></select></label>
-              <label class="span2">Time zone<select name="timezone"></select></label>
-              <p class="hint fs-hint" id="tzHint"></p>
-            </fieldset>
-            <fieldset>
+          <div class="rules-scope">
+            <label class="rs-pick">Rules for<select id="rulesScope"></select></label>
+            <p class="rs-hint" id="rulesScopeHint"></p>
+          </div>
+          <form id="settingsForm" class="rules-grid">
+            <fieldset class="rcard">
               <legend>Hours</legend>
-              <label>Opens at<select name="open_hour"></select></label>
-              <label>Closes at<select name="close_hour"></select></label>
-              <label>Time increment<select name="slot_minutes"><option value="15">15 minutes</option><option value="30">30 minutes</option><option value="60">60 minutes</option></select></label>
-              <label class="check"><input type="checkbox" name="weekends_open"> Allow weekend bookings</label>
-              <label class="check"><input type="checkbox" name="allow_past_times"> Allow booking earlier times today <span class="opt">(e.g. someone arrived and forgot to book)</span></label>
+              <div class="rrow">
+                <div class="rf" data-key="timezone"><label>Time zone<select name="timezone"></select></label><p class="hint" id="tzHint"></p></div>
+              </div>
+              <div class="rrow two">
+                <div class="rf" data-key="open_hour"><label>Opens at<select name="open_hour"></select></label></div>
+                <div class="rf" data-key="close_hour"><label>Closes at<select name="close_hour"></select></label></div>
+              </div>
+              <div class="rrow two">
+                <div class="rf" data-key="slot_minutes"><label>Time increment<select name="slot_minutes"><option value="15">15 minutes</option><option value="30">30 minutes</option><option value="60">60 minutes</option></select></label></div>
+                <div></div>
+              </div>
+              <div class="rf" data-key="weekends_open"><label class="check"><input type="checkbox" name="weekends_open"> Allow weekend bookings</label></div>
+              <div class="rf" data-key="allow_past_times"><label class="check"><input type="checkbox" name="allow_past_times"> Allow booking earlier times today</label><p class="hint">For someone who arrived and forgot to book.</p></div>
             </fieldset>
-            <fieldset class="span-all">
+            <fieldset class="rcard">
               <legend>Shifts</legend>
-              <p class="hint fs-hint" style="margin-top:0">Quick-pick buttons on the booking form. A shift that ends before it starts runs <b>overnight</b>: it's booked as two linked parts that cancel together, and needs the floor open 12:00 AM to Midnight.</p>
-              <div class="shift-list" id="shiftList"></div>
-              <button type="button" class="sm-btn" id="addShift">+ Add shift</button>
+              <div class="rf" data-key="shifts">
+                <p class="hint">Quick-pick buttons on the booking form. A shift that ends before it starts runs <b>overnight</b> and needs the floor open 12:00 AM to Midnight.</p>
+                <div class="shift-list" id="shiftList"></div>
+                <button type="button" class="sm-btn" id="addShift">+ Add shift</button>
+              </div>
             </fieldset>
-            <fieldset>
+            <fieldset class="rcard">
               <legend>Limits</legend>
-              <label>Booking window (days ahead)<input name="max_days_ahead" type="number" min="1" max="365"></label>
-              <label>Max hours per reservation <span class="opt">(0 = no limit)</span><input name="max_hours_per_booking" type="number" min="0" max="24"></label>
-              <label>Max upcoming reservations per person <span class="opt">(0 = no limit)</span><input name="max_upcoming_per_person" type="number" min="0" max="100"></label>
-              <label class="check"><input type="checkbox" name="allow_multiple_per_person"> Allow one person to book multiple spaces at the same time</label>
-
+              <div class="rrow two">
+                <div class="rf" data-key="max_days_ahead"><label><span>Booking window <span class="opt">days ahead</span></span><input name="max_days_ahead" type="number" min="1" max="365"></label></div>
+                <div class="rf" data-key="max_hours_per_booking"><label><span>Max hours per booking <span class="opt">0 = no limit</span></span><input name="max_hours_per_booking" type="number" min="0" max="24"></label></div>
+              </div>
+              <div class="rrow two">
+                <div class="rf" data-key="max_upcoming_per_person"><label><span>Max upcoming per person <span class="opt">0 = no limit</span></span><input name="max_upcoming_per_person" type="number" min="0" max="100"></label></div>
+                <div></div>
+              </div>
+              <div class="rf" data-key="allow_multiple_per_person"><label class="check"><input type="checkbox" name="allow_multiple_per_person"> Allow one person to book several spaces at the same time</label></div>
+            </fieldset>
+            <fieldset class="rcard">
+              <legend>Organization spaces</legend>
+              <div class="rf" data-key="restrict_org_spaces"><label class="check"><input type="checkbox" name="anyone_any_space"> Anyone can book any space</label><p class="hint">Off: only members (and the <b>Book any space</b> role) can book an organization's cubes.</p></div>
+              <div class="rrow two">
+                <div class="rf" data-key="outsider_days_ahead"><label><span>Non-members can book <span class="opt">days ahead</span></span><input name="outsider_days_ahead" type="number" min="0" max="365"></label></div>
+                <div class="rf" data-key="own_org_first"><label>Own organization first<select name="own_org_first"><option value="0">Off</option><option value="1">Suggest</option><option value="2">Require</option></select></label></div>
+              </div>
+              <p class="hint">Members get first pick; others can book this close to the date (1 = the day before). <b>Own organization first</b> points people to free cubes in their primary organization before they take another one; <b>Require</b> refuses until those are full. Admins and booking agents are exempt.</p>
+            </fieldset>
+            <fieldset class="rcard global-only">
+              <legend>All buildings</legend>
+              <div class="rrow two">
+                <label>Name on the sign-in screen<input name="site_name" maxlength="60"></label>
+                <label><span>Default roster range <span class="opt">days</span></span><input name="roster_days" type="number" min="1" max="31"></label>
+              </div>
+              <div class="rrow two">
+                <label>First day of the week<select name="week_start"><option value="0">Sunday</option><option value="1">Monday</option><option value="2">Tuesday</option><option value="3">Wednesday</option><option value="4">Thursday</option><option value="5">Friday</option><option value="6">Saturday</option><option value="-1">The selected date</option></select></label>
+                <div></div>
+              </div>
               <label class="check"><input type="checkbox" name="allow_self_registration"> Let people create their own accounts</label>
             </fieldset>
-            <fieldset>
-              <legend>Organization spaces</legend>
-              <label class="check"><input type="checkbox" name="anyone_any_space"> Anyone can book any space</label>
-              <p class="hint fs-hint">Off: only an organization's members (and people with the <b>Book any space</b> role) can book its spaces. To let one person book for other organizations, use <b>Users › Edit › Can also book for</b>.</p>
-              <label><span>Non-members can book up to <span class="opt">(days ahead)</span></span><input name="outsider_days_ahead" type="number" min="0" max="365"></label>
-              <p class="hint fs-hint">Members get priority: everyone else can book an organization's space only this close to the date. 1 = the day before or the day itself; 0 = same day only. Admins are exempt.</p>
-              <label>Own organization first<select name="own_org_first"><option value="0">Off</option><option value="1">Suggest: point out free cubes, allow booking elsewhere</option><option value="2">Require: book their own organization's cubes first</option></select></label>
-              <p class="hint fs-hint">When someone picks another organization's cube or an unassigned one while a cube in their <b>primary</b> organization is free for the whole time they chose. Admins and booking agents are exempt, and can always go ahead when booking for someone.</p>
-            </fieldset>
-            <div class="settings-foot"><span class="form-msg" id="settingsMsg"></span><button class="ghost-btn" type="button" id="settingsReset" hidden>Discard changes</button><button class="primary-btn" type="submit">Save booking rules</button></div>
+            <div class="settings-foot"><span class="form-msg" id="settingsMsg"></span><button class="ghost-btn" type="button" id="settingsReset" hidden>Discard changes</button><button class="primary-btn" type="submit" id="settingsSave">Save booking rules</button></div>
           </form>
         </div>
 
@@ -302,14 +323,15 @@
 
         <!-- Closures -->
         <div class="admin-sec" id="sec-closures" hidden>
-          <p class="sec-intro">Block whole days, such as holidays, moves or building maintenance. No one can book on a closed day.</p>
+          <p class="sec-intro">Block whole days, such as holidays, moves or building maintenance. Close every building (a holiday) or just one (maintenance). No one can book there on a closed day.</p>
           <form class="filters" id="closureForm">
             <label>Date<input type="date" id="clDate" required></label>
+            <label>Building<select id="clLoc"></select></label>
             <label class="grow">Reason<input id="clReason" placeholder="e.g. Christmas Day" maxlength="80"></label>
             <button class="primary-btn" type="submit">Add closure</button>
           </form>
           <div class="table-wrap">
-            <table class="tbl" id="closuresTbl"><thead><tr><th>Date</th><th>Reason</th><th></th></tr></thead><tbody></tbody></table>
+            <table class="tbl" id="closuresTbl"><thead><tr><th>Date</th><th>Building</th><th>Reason</th><th></th></tr></thead><tbody></tbody></table>
           </div>
         </div>
 
