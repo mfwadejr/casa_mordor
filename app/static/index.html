@@ -37,6 +37,14 @@
   </header>
 
   <section class="toolbar" id="toolbar">
+    <div class="field-group where-group" id="whereGroup">
+      <label class="lbl" id="whereLbl">Location</label>
+      <div class="where">
+        <select id="locSel" aria-label="Location"></select>
+        <span class="loc-name" id="locName"></span>
+        <div class="seg floor-tabs" id="floorTabs" role="tablist" aria-label="Floor"></div>
+      </div>
+    </div>
     <div class="field-group">
       <label class="lbl">Date</label>
       <div class="date-nav">
@@ -64,7 +72,7 @@
     <section class="card plan-card view" id="view-book">
       <div class="card-head">
         <div>
-          <h2><span class="siteNameTxt">West Wing</span> floor plan</h2>
+          <h2 id="planTitle">Floor plan</h2>
           <p class="muted" id="planSubtitle">Select a highlighted space to reserve it.</p>
         </div>
         <div class="legends">
@@ -82,7 +90,20 @@
         </div>
       </div>
       <div class="plan-wrap">
-        <svg id="plan" viewBox="34 34 1112 786" role="img" aria-label="Floor plan"></svg>
+        <div class="plan-viewport" id="planViewport">
+          <svg id="plan" viewBox="34 34 1112 786" role="img" aria-label="Floor plan"></svg>
+          <div class="zoom-ctl" id="zoomCtl" role="group" aria-label="Zoom">
+            <button type="button" id="zoomIn" title="Zoom in (Ctrl + scroll, or pinch)" aria-label="Zoom in">+</button>
+            <button type="button" id="zoomOut" title="Zoom out" aria-label="Zoom out">&minus;</button>
+            <button type="button" id="zoomFit" title="Fit the whole floor" aria-label="Fit the whole floor">&#x2922;</button>
+          </div>
+          <div class="pan-hint" id="panHint" hidden>Drag to slide the plan</div>
+          <div class="plan-empty" id="planEmpty" hidden>
+            <div class="pe-icon" aria-hidden="true">&#x1F5FA;</div>
+            <h3 id="planEmptyTitle">No floor plan yet</h3>
+            <p id="planEmptyText">This floor doesn't have a plan yet. Once it's drawn, its cubes appear here.</p>
+          </div>
+        </div>
         <div class="tooltip" id="tooltip" hidden></div>
         <div class="closed-banner" id="closedBanner" hidden>The floor is closed on weekends. Pick a weekday to reserve.</div>
       </div>
@@ -134,6 +155,7 @@
           <div><h2>Administration</h2><p class="muted">Changes take effect immediately for everyone.</p></div>
           <div class="admin-actions">
             <nav class="seg" id="adminNav">
+              <button data-sec="locations">Locations</button>
               <button data-sec="spaces" class="on">Spaces</button>
               <button data-sec="orgs">Organizations</button>
               <button data-sec="users">Users</button>
@@ -260,6 +282,16 @@
             </fieldset>
             <div class="settings-foot"><span class="form-msg" id="settingsMsg"></span><button class="ghost-btn" type="button" id="settingsReset" hidden>Discard changes</button><button class="primary-btn" type="submit">Save booking rules</button></div>
           </form>
+        </div>
+
+        <!-- Locations -->
+        <div class="admin-sec" id="sec-locations" hidden>
+          <p class="sec-intro">Sites and their floors. People pick a location and floor above the plan; cube numbers only need to be unique within a floor, so "027" can exist at several sites. A floor's cubes appear once its plan is drawn.</p>
+          <form class="filters" id="locForm">
+            <label class="grow">New location<input id="locNew" maxlength="60" placeholder="e.g. Casa Mordor East"></label>
+            <button class="primary-btn" type="submit">Add location</button>
+          </form>
+          <div class="loc-list" id="locList"></div>
         </div>
 
         <!-- Closures -->

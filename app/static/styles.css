@@ -696,3 +696,42 @@ body.modal-open { overflow: hidden; }
 #view-book .legends { flex-basis: 100%; align-items: flex-start; }
 #view-book .legend-row { justify-content: flex-start; }
 #view-book .org-legend { justify-content: flex-start; }
+
+/* ---------- location / floor picker ---------- */
+.where { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.where .csel, #locSel { min-width: 170px; }
+.loc-name { font-weight: 600; font-size: 14px; color: var(--ink); white-space: nowrap; }
+.floor-tabs button { white-space: nowrap; }
+.floor-tabs button.on { background: #fff; color: var(--navy); box-shadow: 0 1px 2px rgba(16,24,40,.08); font-weight: 600; }
+.floor-tabs button.empty:not(.on) { color: var(--muted); }
+
+/* ---------- floor plan frame: slide and zoom inside the black border ---------- */
+.plan-viewport { position: relative; overflow: hidden; touch-action: pan-y; user-select: none; -webkit-user-select: none; }
+.plan-viewport.zoomed { touch-action: none; cursor: grab; }
+.plan-viewport.zoomed.dragging { cursor: grabbing; }
+.plan-viewport.zoomed .seat { cursor: pointer; }
+.zoom-ctl { position: absolute; right: 14px; top: 14px; display: flex; flex-direction: column; background: #fff; border: 1px solid var(--line); border-radius: 9px; box-shadow: 0 2px 6px rgba(16,24,40,.10); overflow: hidden; z-index: 3; }
+.zoom-ctl button { width: 34px; height: 32px; border: 0; background: #fff; font-size: 18px; line-height: 1; color: var(--ink-2); cursor: pointer; }
+.zoom-ctl button + button { border-top: 1px solid var(--line); }
+.zoom-ctl button:hover:not(:disabled) { background: var(--bg); color: var(--navy); }
+.zoom-ctl button:disabled { color: #c3c9d2; cursor: default; }
+.zoom-ctl button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.plan-empty { min-height: 340px; display: grid; place-content: center; text-align: center; gap: 6px; padding: 24px; color: var(--ink-2); }
+.plan-empty h3 { margin: 0; font-size: 16px; color: var(--ink); }
+.plan-empty p { margin: 0 auto; max-width: 380px; font-size: 13px; color: var(--muted); line-height: 1.5; }
+.plan-empty .pe-icon { font-size: 30px; opacity: .6; }
+.mi-seat small, .where-sm { display: block; font-size: 10.5px; font-weight: 500; color: var(--muted); letter-spacing: 0; white-space: nowrap; }
+
+/* ---------- Admin › Locations ---------- */
+.loc-list { display: flex; flex-direction: column; gap: 14px; margin-top: 12px; }
+.loc-card { border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; background: #fff; }
+.loc-card.dirty, .floor-tbl tr.dirty td { background: #fffbef; }
+.loc-head { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+.loc-head input { font-size: 15px; font-weight: 600; flex: 1; max-width: 360px; }
+.floor-tbl input { max-width: 220px; }
+.plan-tag { font-size: 11.5px; font-weight: 600; padding: 2px 8px; border-radius: 99px; background: #eef0f4; color: var(--muted); }
+.plan-tag.drawn { background: #e6f5ef; color: #1d6b4f; }
+.add-floor { display: flex; gap: 8px; margin-top: 10px; }
+.add-floor input { max-width: 220px; }
+/* keep the black building frame fixed while the zoomed plan slides underneath it */
+.plan-viewport.zoomed::after { content: ""; position: absolute; inset: 0; border: 5px solid #2b3442; border-radius: 2px; pointer-events: none; z-index: 2; }

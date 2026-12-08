@@ -120,6 +120,13 @@ cube or an unassigned one while a cube in their primary organization is free for
 booking panel says so, their free cubes pulse on the plan, and "Switch to …" moves the booking there.
 Suggest (default) asks them to confirm before booking elsewhere; Require refuses until their organization
 is full. Admins and booking agents are exempt, and can always go ahead when booking for someone.
+**Locations and floors:** Admin › Locations adds sites and their floors (rename, reorder, delete empty ones).
+The toolbar's picker (location dropdown when there's more than one, floor tabs) chooses what the plan and
+roster show; it opens on the person's home floor and remembers their last choice. Cube numbers are unique per
+floor, so the same number can exist at other floors and sites. The original drawing is Floor 2 of the first
+location; floors without a plan show an empty state until their plan is drawn.
+**Zoom and slide the plan:** + / − / fit buttons in the plan's corner, Ctrl/⌘ + scroll or pinch to zoom at the
+pointer, then drag (or scroll) to slide it inside the frame. Clicking a cube still selects it.
 **Time zone:** set in Admin › Booking rules › General. All dates and hours use it, so the app shows the
 right time even when the server or container runs on UTC.
 **Additional organizations:** in Admin > Users > Edit, pick one or many organizations under *Can also book for*.

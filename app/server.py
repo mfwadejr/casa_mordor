@@ -132,6 +132,11 @@ def init_db():
                 start_min INTEGER NOT NULL, end_min INTEGER NOT NULL,
                 notes TEXT, created_at TEXT NOT NULL);
             CREATE INDEX IF NOT EXISTS ix_res_day ON reservations(day);
+            CREATE TABLE IF NOT EXISTS locations (
+                id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, sort INTEGER NOT NULL DEFAULT 0);
+            CREATE TABLE IF NOT EXISTS floors (
+                id TEXT PRIMARY KEY, location_id TEXT NOT NULL, name TEXT NOT NULL,
+                sort INTEGER NOT NULL DEFAULT 0, plan TEXT);
             CREATE INDEX IF NOT EXISTS ix_res_email ON reservations(email);
             CREATE TABLE IF NOT EXISTS seats (
                 id TEXT PRIMARY KEY, type TEXT NOT NULL, status TEXT NOT NULL,
@@ -183,17 +188,38 @@ def init_db():
             # JSON list of organization ids this person may also book as a member
             conn.execute("ALTER TABLE users ADD COLUMN extra_orgs TEXT NOT NULL DEFAULT '[]'")
         conn.execute("DELETE FROM user_sessions WHERE expires < ?", (time.time(),))
+        # ----- locations & floors: the original drawing is the "builtin" plan of one floor -----
+        scols = {r["name"] for r in conn.execute("PRAGMA table_info(seats)")}
+        if "floor_id" not in scols:
+            conn.execute("ALTER TABLE seats ADD COLUMN floor_id TEXT")
+        if "number" not in scols:   # the cube number people see; unique per floor, may repeat elsewhere
+            conn.execute("ALTER TABLE seats ADD COLUMN number TEXT")
+        if not conn.execute("SELECT 1 FROM locations").fetchone():
+            row = conn.execute("SELECT value FROM settings WHERE key='site_name'").fetchone()
+            name = (json.loads(row["value"]) if row else "") or "Casa Mordor"
+            lid = secrets.token_hex(6)
+            conn.execute("INSERT INTO locations VALUES (?,?,0)", (lid, name))
+            conn.execute("INSERT INTO floors VALUES (?,?,?,?,?)", (secrets.token_hex(6), lid, "Floor 1", 1, None))
+            conn.execute("INSERT INTO floors VALUES (?,?,?,?,?)", (secrets.token_hex(6), lid, "Floor 2", 2, "builtin"))
+        builtin = conn.execute("SELECT id FROM floors WHERE plan='builtin' ORDER BY sort LIMIT 1").fetchone()
+        bf = builtin["id"] if builtin else None
         for i, sid in enumerate(ALL_SPACES):
             conn.execute(
-                "INSERT OR IGNORE INTO seats(id,type,status,assigned_to,note,sort) VALUES (?,?,?,?,?,?)",
+                "INSERT OR IGNORE INTO seats(id,type,status,assigned_to,note,sort,floor_id,number) VALUES (?,?,?,?,?,?,?,?)",
                 (sid, "office" if sid in OFFICES else "workstation",
-                 "shared" if sid in INITIAL_SHARED else "assigned", "", "", i),
+                 "shared" if sid in INITIAL_SHARED else "assigned", "", "", i, bf, sid[1:]),
             )
         conn.execute("UPDATE seats SET type='workstation' WHERE type='office'")
-        # drop spaces no longer on the plan (and any of their bookings)
-        marks = ",".join("?" * len(ALL_SPACES))
-        conn.execute(f"DELETE FROM reservations WHERE seat_id NOT IN ({marks})", ALL_SPACES)
-        conn.execute(f"DELETE FROM seats WHERE id NOT IN ({marks})", ALL_SPACES)
+        conn.execute("UPDATE seats SET floor_id=? WHERE floor_id IS NULL", (bf,))
+        conn.execute("UPDATE seats SET number=substr(id, 2) WHERE number IS NULL OR number=''")
+        # drop spaces no longer on the original drawing (and their bookings); other floors are untouched
+        if bf:
+            marks = ",".join("?" * len(ALL_SPACES))
+            gone = [r["id"] for r in conn.execute(
+                f"SELECT id FROM seats WHERE floor_id=? AND id NOT IN ({marks})", (bf, *ALL_SPACES))]
+            for sid in gone:
+                conn.execute("DELETE FROM reservations WHERE seat_id=?", (sid,))
+                conn.execute("DELETE FROM seats WHERE id=?", (sid,))
         for k, v in DEFAULT_SETTINGS.items():
             conn.execute("INSERT OR IGNORE INTO settings VALUES (?,?)", (k, json.dumps(v)))
 
@@ -212,6 +238,8 @@ def seat_dict(r):
         "assigned_to": r["assigned_to"] or "", "note": r["note"] or "",
         "org_id": r["org_id"] if "org_id" in r.keys() else None,
         "assigned_user_id": (r["assigned_user_id"] if "assigned_user_id" in r.keys() else None) or None,
+        "floor_id": r["floor_id"] if "floor_id" in r.keys() else None,
+        "number": (r["number"] if "number" in r.keys() else None) or dn(r["id"]),
         "label": "Enclosed focus office" if is_office else "Open workstation",
         "features": (["Enclosed / acoustic privacy", "Monitor", "Power & data"] if is_office
                      else ["Height-adjustable desk", "Monitor", "Power & data"]),
@@ -373,6 +401,19 @@ def org_list(conn, with_managers=False):
         for o in out:
             o["managers"] = [{"id": u["id"], "username": u["username"], "name": f"{u['first_name']} {u['last_name']}"}
                              for u in users if o["id"] in managed_org_ids(u)]
+    return out
+
+
+def location_list(conn):
+    floors = conn.execute(
+        "SELECT f.*, (SELECT COUNT(*) FROM seats s WHERE s.floor_id=f.id) AS spaces, "
+        "(SELECT COUNT(*) FROM seats s WHERE s.floor_id=f.id AND s.status='shared') AS bookable "
+        "FROM floors f ORDER BY f.sort, f.name COLLATE NOCASE").fetchall()
+    out = []
+    for loc in conn.execute("SELECT * FROM locations ORDER BY sort, name COLLATE NOCASE"):
+        out.append({"id": loc["id"], "name": loc["name"], "floors": [
+            {"id": f["id"], "name": f["name"], "plan": f["plan"] or "", "spaces": f["spaces"], "bookable": f["bookable"]}
+            for f in floors if f["location_id"] == loc["id"]]})
     return out
 
 
@@ -620,6 +661,22 @@ class Handler(SimpleHTTPRequestHandler):
                     return self.admin_save_org(m.group(1), self.read_json())
                 if method == "DELETE" and m:
                     return self.admin_delete_org(m.group(1))
+                # ----- locations & floors -----
+                if method == "POST" and path == "/api/admin/locations":
+                    return self.admin_save_location(None, self.read_json())
+                m = re.fullmatch(r"/api/admin/locations/([0-9a-f]{12})", path)
+                if m and method == "PUT":
+                    return self.admin_save_location(m.group(1), self.read_json())
+                if m and method == "DELETE":
+                    return self.admin_delete_location(m.group(1))
+                m = re.fullmatch(r"/api/admin/locations/([0-9a-f]{12})/floors", path)
+                if m and method == "POST":
+                    return self.admin_save_floor(None, {**self.read_json(), "location_id": m.group(1)})
+                m = re.fullmatch(r"/api/admin/floors/([0-9a-f]{12})", path)
+                if m and method == "PUT":
+                    return self.admin_save_floor(m.group(1), self.read_json())
+                if m and method == "DELETE":
+                    return self.admin_delete_floor(m.group(1))
                 m = re.fullmatch(r"/api/admin/orgs/([0-9a-f]{12})/managers", path)
                 if method == "PUT" and m:
                     return self.admin_org_managers(m.group(1), self.read_json())
@@ -676,6 +733,7 @@ class Handler(SimpleHTTPRequestHandler):
             cfg = get_settings(conn)
             seats = [seat_dict(r) for r in conn.execute("SELECT * FROM seats ORDER BY sort")]
             orgs = org_list(conn, with_managers=True)
+            locations = location_list(conn)
             needs_setup = not conn.execute("SELECT 1 FROM users WHERE is_admin=1 AND disabled=0").fetchone()
             closures = [dict(r) for r in conn.execute(
                 "SELECT day, reason FROM closures WHERE day>=? ORDER BY day",
@@ -685,7 +743,8 @@ class Handler(SimpleHTTPRequestHandler):
             "close": to_hhmm(cfg["close_hour"] * 60), "slot_minutes": cfg["slot_minutes"],
             "max_days_ahead": cfg["max_days_ahead"], "today": today_local().isoformat(),
             "now": now_local().isoformat(timespec="minutes"), "timezone": cfg["timezone"],
-            "seats": seats, "closures": closures, "organizations": orgs, "needs_setup": needs_setup})
+            "seats": seats, "closures": closures, "organizations": orgs, "locations": locations,
+            "needs_setup": needs_setup})
 
     def list_range(self, q):
         start = parse_day(q.get("from") or q.get("date") or today_local().isoformat())
@@ -1039,6 +1098,88 @@ class Handler(SimpleHTTPRequestHandler):
             orgs = org_list(conn)
         self.send_json(200, {"id": oid, "organizations": orgs})
 
+    # ----- locations & floors -----
+    def admin_save_location(self, lid, p):
+        name = str(p.get("name", "")).strip()[:60]
+        if not name:
+            raise ApiError(400, "Enter a location name.")
+        with _db_lock, db() as conn:
+            if conn.execute("SELECT 1 FROM locations WHERE name=? COLLATE NOCASE AND id<>?", (name, lid or "")).fetchone():
+                raise ApiError(409, f"There's already a location called {name}.")
+            if lid:
+                if not conn.execute("UPDATE locations SET name=? WHERE id=?", (name, lid)).rowcount:
+                    raise ApiError(404, "Location not found.")
+                if "move" in p:   # -1 up / +1 down
+                    self._move(conn, "locations", lid, int(p["move"]))
+            else:
+                lid = secrets.token_hex(6)
+                n = conn.execute("SELECT COALESCE(MAX(sort), 0) + 1 FROM locations").fetchone()[0]
+                conn.execute("INSERT INTO locations VALUES (?,?,?)", (lid, name, n))
+                conn.execute("INSERT INTO floors VALUES (?,?,?,?,?)", (secrets.token_hex(6), lid, "Floor 1", 1, None))
+            out = location_list(conn)
+        self.send_json(200, {"id": lid, "locations": out})
+
+    def admin_delete_location(self, lid):
+        with _db_lock, db() as conn:
+            n = conn.execute("SELECT COUNT(*) FROM seats s JOIN floors f ON f.id=s.floor_id WHERE f.location_id=?", (lid,)).fetchone()[0]
+            if n:
+                raise ApiError(400, f"This location still has {n} space(s). Remove its floors' spaces first.")
+            if conn.execute("SELECT COUNT(*) FROM locations").fetchone()[0] <= 1:
+                raise ApiError(400, "There must be at least one location.")
+            conn.execute("DELETE FROM floors WHERE location_id=?", (lid,))
+            if not conn.execute("DELETE FROM locations WHERE id=?", (lid,)).rowcount:
+                raise ApiError(404, "Location not found.")
+            out = location_list(conn)
+        self.send_json(200, {"locations": out})
+
+    def admin_save_floor(self, fid, p):
+        name = str(p.get("name", "")).strip()[:40]
+        if not name:
+            raise ApiError(400, "Enter a floor name, e.g. Floor 1.")
+        with _db_lock, db() as conn:
+            if fid:
+                row = conn.execute("SELECT * FROM floors WHERE id=?", (fid,)).fetchone()
+                if not row:
+                    raise ApiError(404, "Floor not found.")
+                lid = row["location_id"]
+            else:
+                lid = p.get("location_id")
+                if not conn.execute("SELECT 1 FROM locations WHERE id=?", (lid,)).fetchone():
+                    raise ApiError(404, "Location not found.")
+            if conn.execute("SELECT 1 FROM floors WHERE location_id=? AND name=? COLLATE NOCASE AND id<>?",
+                            (lid, name, fid or "")).fetchone():
+                raise ApiError(409, f"This location already has a floor called {name}.")
+            if fid:
+                conn.execute("UPDATE floors SET name=? WHERE id=?", (name, fid))
+                if "move" in p:
+                    self._move(conn, "floors", fid, int(p["move"]), "location_id=?", (lid,))
+            else:
+                fid = secrets.token_hex(6)
+                n = conn.execute("SELECT COALESCE(MAX(sort), 0) + 1 FROM floors WHERE location_id=?", (lid,)).fetchone()[0]
+                conn.execute("INSERT INTO floors VALUES (?,?,?,?,?)", (fid, lid, name, n, None))
+            out = location_list(conn)
+        self.send_json(200, {"id": fid, "locations": out})
+
+    def admin_delete_floor(self, fid):
+        with _db_lock, db() as conn:
+            row = conn.execute("SELECT * FROM floors WHERE id=?", (fid,)).fetchone()
+            if not row:
+                raise ApiError(404, "Floor not found.")
+            n = conn.execute("SELECT COUNT(*) FROM seats WHERE floor_id=?", (fid,)).fetchone()[0]
+            if n or row["plan"] == "builtin":
+                raise ApiError(400, f"This floor has {n} space(s) on its plan, so it can't be deleted.")
+            conn.execute("DELETE FROM floors WHERE id=?", (fid,))
+            out = location_list(conn)
+        self.send_json(200, {"locations": out})
+
+    @staticmethod
+    def _move(conn, table, rid, step, where="1=1", args=()):
+        ids = [r["id"] for r in conn.execute(f"SELECT id FROM {table} WHERE {where} ORDER BY sort, name COLLATE NOCASE", args)]
+        i = ids.index(rid); j = max(0, min(len(ids) - 1, i + (1 if step > 0 else -1)))
+        ids[i], ids[j] = ids[j], ids[i]
+        for n, x in enumerate(ids, 1):
+            conn.execute(f"UPDATE {table} SET sort=? WHERE id=?", (n, x))
+
     def admin_org_managers(self, oid, p):
         """Set who is a group admin for this organization (replaces the current list)."""
         ids = p.get("user_ids")
@@ -1251,9 +1392,14 @@ class Handler(SimpleHTTPRequestHandler):
         start, end, rows = self._admin_query(q)
         buf = io.StringIO()
         w = csv.writer(buf)
-        w.writerow(["Date", "Space", "Start", "End", "Hours", "Name", "Username", "Organization", "Notes", "Booked at"])
+        w.writerow(["Date", "Location", "Floor", "Space", "Start", "End", "Hours", "Name", "Username", "Organization", "Notes", "Booked at"])
+        with db() as conn:
+            where = {r["sid"]: (r["loc"] or "", r["floor"] or "", r["num"] or dn(r["sid"])) for r in conn.execute(
+                "SELECT s.id sid, s.number num, f.name floor, l.name loc FROM seats s "
+                "LEFT JOIN floors f ON f.id=s.floor_id LEFT JOIN locations l ON l.id=f.location_id")}
         for r in rows:
-            w.writerow([r["day"], dn(r["seat_id"]), to_hhmm(r["start_min"]), to_hhmm(r["end_min"]),
+            loc, floor, num = where.get(r["seat_id"], ("", "", dn(r["seat_id"])))
+            w.writerow([r["day"], loc, floor, num, to_hhmm(r["start_min"]), to_hhmm(r["end_min"]),
                         round((r["end_min"] - r["start_min"]) / 60, 2), r["name"], r["username"] or r["email"] or "",
                         r["department"] or "", r["notes"] or "", r["created_at"]])
         body = buf.getvalue().encode("utf-8-sig")

@@ -36,6 +36,7 @@
     rosterDays: 5, rangeRes: [],
     token: null, user: null, adminSec: "spaces", upcomingBySeat: {}, sel: new Set(), users: [],
     orgs: [], orgById: {}, orgFilter: "",
+    locations: [], floorId: null,
   };
 
   // ------------------------------------------------------------------
@@ -50,7 +51,38 @@
   const dow = (iso) => new Date(iso + "T12:00:00").getDay();
   const addDays = (iso, n) => { const d = new Date(iso + "T12:00:00"); d.setDate(d.getDate() + n); return d.toISOString().slice(0, 10); };
   // cubicle numbers are shown without the leading "T" (T027 -> 027); IDs stay the same internally
-  const dn = (id) => String(id || "").replace(/^T/, "");
+  // a cube's number as people see it (unique per floor; the same number can exist on other floors/sites)
+  const dn = (id) => state.seats?.[id]?.number || String(id || "").replace(/^T/, "");
+  // ----- locations & floors -----
+  const allFloors = () => state.locations.flatMap((l) => l.floors.map((f) => ({ ...f, location: l })));
+  const floorById = (id) => allFloors().find((f) => f.id === id);
+  const curFloor = () => floorById(state.floorId) || allFloors()[0] || null;
+  const isDrawn = (f = curFloor()) => f?.plan === "builtin";
+  const whereOf = (sid) => { const f = floorById(state.seats[sid]?.floor_id); return f ? (state.locations.length > 1 ? `${f.location.name} · ${f.name}` : f.name) : ""; };
+  function chooseFloor() {
+    const floors = allFloors();
+    if (floorById(state.floorId)) return state.floorId;
+    const saved = store.get("ch_floor");
+    if (floorById(saved)) return saved;
+    // home floor: where the person's organization has cubes, else the drawn floor, else the first
+    const org = state.orgs.find((o) => o.name.toLowerCase() === (state.user?.org || "").toLowerCase());
+    const home = org && Object.values(state.seats).find((x) => x.org_id === org.id)?.floor_id;
+    return (floorById(home) && home) || floors.find((f) => f.plan === "builtin")?.id || floors[0]?.id || null;
+  }
+  function renderWhere() {
+    const f = curFloor(); if (!f) { $("whereGroup").hidden = true; return; }
+    $("whereGroup").hidden = false;
+    const many = state.locations.length > 1;
+    $("locSel").hidden = !many; $("locName").hidden = many;
+    const wrap = $("locSel").closest(".csel"); if (wrap) wrap.hidden = !many;   // the themed dropdown wrapper
+    $("whereLbl").textContent = many ? "Location · floor" : "Floor";
+    $("locSel").innerHTML = state.locations.map((l) => `<option value="${l.id}">${esc(l.name)}</option>`).join("");
+    $("locSel").value = f.location.id;
+    $("locName").textContent = f.location.name;
+    $("floorTabs").innerHTML = f.location.floors.map((x) => `<button type="button" role="tab" data-floor="${x.id}" aria-selected="${x.id === f.id}" class="${x.id === f.id ? "on" : ""}${x.bookable || x.plan ? "" : " empty"}" title="${x.plan ? `${x.bookable} bookable cube${x.bookable === 1 ? "" : "s"}` : "No plan yet"}">${esc(x.name)}</button>`).join("");
+    $("siteName").textContent = f.location.name;
+    $("planTitle").textContent = `${f.location.name} · ${f.name}`;
+  }
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const store = {
     get(k, s = localStorage) { try { return s.getItem(k); } catch { return null; } },
@@ -335,6 +367,18 @@
   const rosterStar = (id) => access(showAccessFor(), id)?.k === "yours" ? `<span class="rstar" title="${showAccessFor()?.id === state.user?.id ? "Your" : "Their"} organization's space (priority)">★</span>` : "";
 
   function renderPlan() {
+    const f = curFloor(), drawn = isDrawn(f);
+    $("plan").style.display = drawn ? "" : "none"; $("zoomCtl").hidden = !drawn; $("planEmpty").hidden = drawn;
+    document.querySelector("#view-book .legends").hidden = !drawn;
+    if (!drawn) {
+      $("planEmptyTitle").textContent = `No plan for ${f ? f.name : "this floor"} yet`;
+      $("planEmptyText").textContent = state.user?.is_admin
+        ? "Send a screenshot or CAD export of this floor and it'll be drawn in the same style. Its cubes then appear here."
+        : "This floor doesn't have a plan yet. Pick another floor above.";
+      $("stats").innerHTML = `<div class="stat"><b>—</b><span>No plan yet</span></div>`;
+      $("planSubtitle").textContent = `${fmtDate(state.date)} · ${f ? f.location.name + " · " + f.name : ""}`;
+      return;
+    }
     const open = toMin(state.cfg.open), close = toMin(state.cfg.close), span = close - open;
     const closed = closedReason(state.date);
     $("closedBanner").hidden = !closed;
@@ -485,7 +529,7 @@
   }
 
   // ---- shared helpers for both roster views ----
-  const rosterIds = () => PLAN_SPACES.filter((p) => p.id).map((p) => p.id).sort((a, b) => dn(a).localeCompare(dn(b), undefined, { numeric: true }));
+  const rosterIds = () => Object.values(state.seats).filter((x) => x.floor_id === state.floorId).map((x) => x.id).sort((a, b) => dn(a).localeCompare(dn(b), undefined, { numeric: true }));
   const initials = (name) => name.split(/\s+/).filter(Boolean).map((w) => w[0]).join("").slice(0, 3).toUpperCase();
   // free / partial / booked for one seat on one day, judged inside the toolbar's time window
   function dayStatus(list) {
@@ -615,7 +659,7 @@
       if (!reservations.length) { box.innerHTML = `<p class="muted">You have no upcoming reservations.</p>`; return; }
       box.innerHTML = reservations.map((r) => `
         <div class="mine-item">
-          <div class="mi-seat">${dn(r.seat_id)}</div>
+          <div class="mi-seat">${dn(r.seat_id)}<small>${esc(whereOf(r.seat_id))}</small></div>
           <div class="mi-body"><b>${fmtDate(r.date)}</b>${r.for_other ? ` <span class="for-tag">For ${esc(r.name)}</span>` : r.booked_by ? ` <span class="for-tag by">Booked by ${esc(r.booked_by)}</span>` : ""}<br><small>${fmt12(r.start)} – ${fmt12(r.end)} · ${esc(state.seats[r.seat_id]?.label || "")}${r.department ? " · " + esc(r.department) : ""}${r.notes ? " · " + esc(r.notes) : ""}</small></div>
           <button class="danger-btn" data-cancel="${r.id}">Cancel</button>
         </div>`).join("");
@@ -753,7 +797,7 @@
     if (!state.started) {
       state.started = true;
       state.rosterDays = +S().roster_days || 5;
-      drawPlan($("plan"), "p");
+      drawPlan($("plan"), "p"); pz.base = null; zoomFit();
       let d = state.cfg.today, guard = 0;
       while (closedReason(d) && guard++ < 14) d = addDays(d, 1);
       setDate(d);
@@ -786,8 +830,141 @@
   function showAdminSec(sec) {
     state.adminSec = sec;
     document.querySelectorAll("#adminNav button").forEach((b) => b.classList.toggle("on", b.dataset.sec === sec));
-    for (const s of ["spaces", "orgs", "users", "reservations", "settings", "closures", "usage"]) $("sec-" + s).hidden = s !== sec;
-    ({ spaces: loadSpaces, orgs: renderOrgs, users: loadUsers, reservations: loadAdminRes, settings: fillSettings, closures: renderClosures, usage: loadUsage })[sec]();
+    for (const s of ["locations", "spaces", "orgs", "users", "reservations", "settings", "closures", "usage"]) $("sec-" + s).hidden = s !== sec;
+    ({ locations: renderLocations, spaces: loadSpaces, orgs: renderOrgs, users: loadUsers, reservations: loadAdminRes, settings: fillSettings, closures: renderClosures, usage: loadUsage })[sec]();
+  }
+
+  // ----- slide and zoom the floor plan inside its frame -----
+  // Ctrl/⌘ + scroll or pinch to zoom at the pointer; drag (or scroll) to slide once zoomed; buttons for +, −, fit.
+  const pz = { s: 1, x: 0, y: 0, base: null, dragged: false, max: 4 };
+  function pzBase() {
+    if (!pz.base) { const [x, y, w, h] = $("plan").getAttribute("viewBox").split(/\s+/).map(Number); pz.base = { x, y, w, h }; }
+    return pz.base;
+  }
+  function pzApply() {
+    const b = pzBase(), w = b.w / pz.s, h = b.h / pz.s;
+    pz.x = Math.min(Math.max(pz.x, b.x), b.x + b.w - w); pz.y = Math.min(Math.max(pz.y, b.y), b.y + b.h - h);
+    $("plan").setAttribute("viewBox", `${pz.x} ${pz.y} ${w} ${h}`);
+    const zoomed = pz.s > 1.001;
+    $("planViewport").classList.toggle("zoomed", zoomed);
+    $("zoomOut").disabled = !zoomed; $("zoomFit").disabled = !zoomed; $("zoomIn").disabled = pz.s >= pz.max - 0.001;
+    $("tooltip").hidden = true;
+  }
+  // zoom by factor around a point given as fractions (0..1) of the visible frame
+  function pzZoom(f, fx = 0.5, fy = 0.5) {
+    const b = pzBase(), oldW = b.w / pz.s, oldH = b.h / pz.s;
+    const s2 = Math.min(pz.max, Math.max(1, pz.s * f));
+    const w = b.w / s2, h = b.h / s2;
+    pz.x += (oldW - w) * fx; pz.y += (oldH - h) * fy; pz.s = s2; pzApply();
+  }
+  function zoomFit() { const b = pzBase(); pz.s = 1; pz.x = b.x; pz.y = b.y; pzApply(); }
+  function initPanZoom() {
+    const svg = $("plan"), vp = $("planViewport");
+    const frac = (e) => { const r = svg.getBoundingClientRect(); return [(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height]; };
+    $("zoomIn").addEventListener("click", () => pzZoom(1.4));
+    $("zoomOut").addEventListener("click", () => pzZoom(1 / 1.4));
+    $("zoomFit").addEventListener("click", zoomFit);
+    vp.addEventListener("wheel", (e) => {
+      if (e.ctrlKey || e.metaKey) { e.preventDefault(); const [fx, fy] = frac(e); pzZoom(Math.exp(-e.deltaY * 0.01), fx, fy); return; }
+      if (pz.s > 1.001) {   // zoomed in: scrolling slides the plan instead of the page
+        e.preventDefault(); const r = svg.getBoundingClientRect(), b = pzBase();
+        pz.x += e.deltaX * (b.w / pz.s) / r.width; pz.y += e.deltaY * (b.h / pz.s) / r.height; pzApply();
+      }
+    }, { passive: false });
+    // drag to slide (mouse, pen or one finger); two fingers pinch to zoom
+    const pts = new Map(); let start = null, pinch = null;
+    vp.addEventListener("pointerdown", (e) => {
+      if (e.target.closest(".zoom-ctl")) return;
+      pts.set(e.pointerId, e); pz.dragged = false;
+      if (pts.size === 1) start = { x: e.clientX, y: e.clientY, px: pz.x, py: pz.y };
+      if (pts.size === 2) { const [a, c] = [...pts.values()]; pinch = { d: Math.hypot(a.clientX - c.clientX, a.clientY - c.clientY), s: pz.s }; }
+    });
+    vp.addEventListener("pointermove", (e) => {
+      if (!pts.has(e.pointerId)) return;
+      pts.set(e.pointerId, e);
+      if (pts.size === 2 && pinch) {
+        const [a, c] = [...pts.values()], d = Math.hypot(a.clientX - c.clientX, a.clientY - c.clientY);
+        const [fx, fy] = frac({ clientX: (a.clientX + c.clientX) / 2, clientY: (a.clientY + c.clientY) / 2 });
+        pzZoom((pinch.s * d / pinch.d) / pz.s, fx, fy); pz.dragged = true; return;
+      }
+      if (!start || pz.s <= 1.001) return;
+      const dx = e.clientX - start.x, dy = e.clientY - start.y;
+      if (!pz.dragged && Math.hypot(dx, dy) < 5) return;   // a small wobble is still a click
+      if (!pz.dragged) { pz.dragged = true; vp.setPointerCapture(e.pointerId); vp.classList.add("dragging"); }
+      const r = svg.getBoundingClientRect(), b = pzBase();
+      pz.x = start.px - dx * (b.w / pz.s) / r.width; pz.y = start.py - dy * (b.h / pz.s) / r.height; pzApply();
+    });
+    const end = (e) => {
+      pts.delete(e.pointerId); if (pts.size < 2) pinch = null;
+      if (!pts.size) { start = null; vp.classList.remove("dragging"); setTimeout(() => (pz.dragged = false), 0); }
+    };
+    vp.addEventListener("pointerup", end); vp.addEventListener("pointercancel", end);
+    pzApply();
+  }
+
+  // ----- Admin › Locations -----
+  function renderLocations() {
+    const box = $("locList"), one = state.locations.length <= 1;
+    box.innerHTML = state.locations.map((l, li) => `
+      <div class="loc-card" data-loc="${l.id}">
+        <div class="loc-head">
+          <input data-lname value="${esc(l.name)}" maxlength="60" aria-label="Location name">
+          <div class="row-actions">
+            <button class="sm-btn" data-lmove="-1" ${li === 0 ? "disabled" : ""} title="Move up" aria-label="Move up">&uarr;</button>
+            <button class="sm-btn" data-lmove="1" ${li === state.locations.length - 1 ? "disabled" : ""} title="Move down" aria-label="Move down">&darr;</button>
+            <button class="sm-btn save" data-lsave disabled>Save</button>
+            <button class="sm-btn danger" data-ldel ${one ? `disabled title="There must be at least one location"` : ""}>Delete</button>
+          </div>
+        </div>
+        <table class="tbl floor-tbl"><thead><tr><th>Floor</th><th>Plan</th><th class="num">Cubes</th><th class="num">Bookable</th><th></th></tr></thead><tbody>
+        ${l.floors.map((f, fi) => `<tr data-floor="${f.id}">
+          <td><input data-fname value="${esc(f.name)}" maxlength="40" aria-label="Floor name"></td>
+          <td>${f.plan ? `<span class="plan-tag drawn">Drawn</span>` : `<span class="plan-tag">No plan yet</span>`}</td>
+          <td class="num">${f.spaces}</td><td class="num">${f.bookable}</td>
+          <td><div class="row-actions">
+            <button class="sm-btn" data-fmove="-1" ${fi === 0 ? "disabled" : ""} title="Move up" aria-label="Move up">&uarr;</button>
+            <button class="sm-btn" data-fmove="1" ${fi === l.floors.length - 1 ? "disabled" : ""} title="Move down" aria-label="Move down">&darr;</button>
+            <button class="sm-btn save" data-fsave disabled>Save</button>
+            <button class="sm-btn danger" data-fdel ${f.spaces || f.plan ? `disabled title="Floors with a plan or cubes can't be deleted"` : ""}>Delete</button>
+          </div></td></tr>`).join("")}
+        </tbody></table>
+        <form class="add-floor" data-addfloor><input maxlength="40" placeholder="e.g. Floor ${l.floors.length + 1}" aria-label="New floor name"><button class="sm-btn" type="submit">+ Add floor</button></form>
+      </div>`).join("");
+    const after = async (r, msg) => { toast(msg); state.cfg.locations = r.locations; state.locations = r.locations; renderWhere(); renderLocations(); };
+    box.querySelectorAll(".loc-card").forEach((card) => {
+      const lid = card.dataset.loc, name = card.querySelector("[data-lname]"), save = card.querySelector("[data-lsave]");
+      name.addEventListener("input", () => { save.disabled = false; card.classList.add("dirty"); });
+      name.addEventListener("keydown", (e) => { if (e.key === "Enter" && !save.disabled) save.click(); });
+      save.addEventListener("click", async () => { try { await after(await api(`/api/admin/locations/${lid}`, { method: "PUT", body: JSON.stringify({ name: name.value }) }), "Location saved"); } catch (e) { toast(e.message, false); } });
+      card.querySelectorAll("[data-lmove]").forEach((b) => b.addEventListener("click", async () => { try { await after(await api(`/api/admin/locations/${lid}`, { method: "PUT", body: JSON.stringify({ name: name.value, move: +b.dataset.lmove }) }), "Order saved"); } catch (e) { toast(e.message, false); } }));
+      card.querySelector("[data-ldel]").addEventListener("click", async () => {
+        if (!(await confirmBox(`Delete ${name.value}?`, "Its empty floors are removed too.", "Delete location", "Keep it"))) return;
+        try { await after(await api(`/api/admin/locations/${lid}`, { method: "DELETE" }), "Location deleted"); } catch (e) { toast(e.message, false); }
+      });
+      card.querySelectorAll("tr[data-floor]").forEach((tr) => {
+        const fid = tr.dataset.floor, fname = tr.querySelector("[data-fname]"), fsave = tr.querySelector("[data-fsave]");
+        fname.addEventListener("input", () => { fsave.disabled = false; tr.classList.add("dirty"); });
+        fname.addEventListener("keydown", (e) => { if (e.key === "Enter" && !fsave.disabled) fsave.click(); });
+        fsave.addEventListener("click", async () => { try { await after(await api(`/api/admin/floors/${fid}`, { method: "PUT", body: JSON.stringify({ name: fname.value }) }), "Floor saved"); } catch (e) { toast(e.message, false); } });
+        tr.querySelectorAll("[data-fmove]").forEach((b) => b.addEventListener("click", async () => { try { await after(await api(`/api/admin/floors/${fid}`, { method: "PUT", body: JSON.stringify({ name: fname.value, move: +b.dataset.fmove }) }), "Order saved"); } catch (e) { toast(e.message, false); } }));
+        tr.querySelector("[data-fdel]").addEventListener("click", async () => {
+          if (!(await confirmBox(`Delete ${fname.value}?`, "This floor has no cubes, so nothing else changes.", "Delete floor", "Keep it"))) return;
+          try { await after(await api(`/api/admin/floors/${fid}`, { method: "DELETE" }), "Floor deleted"); } catch (e) { toast(e.message, false); }
+        });
+      });
+      card.querySelector("[data-addfloor]").addEventListener("submit", async (e) => {
+        e.preventDefault(); const inp = e.target.querySelector("input");
+        try { await after(await api(`/api/admin/locations/${lid}/floors`, { method: "POST", body: JSON.stringify({ name: inp.value }) }), `${inp.value.trim()} added`); } catch (er) { toast(er.message, false); }
+      });
+    });
+  }
+  async function addLocation(e) {
+    e.preventDefault();
+    try {
+      const r = await api("/api/admin/locations", { method: "POST", body: JSON.stringify({ name: $("locNew").value }) });
+      toast(`${$("locNew").value.trim()} added with Floor 1`); $("locNew").value = "";
+      state.cfg.locations = r.locations; state.locations = r.locations; renderWhere(); renderLocations();
+    } catch (er) { toast(er.message, false); }
   }
 
   async function loadSpaces() {
@@ -1253,7 +1430,7 @@
     try { data = await api("/api/admin/reservations?" + resQuery()); } catch (e) { if (e.status !== 401) toast(e.message, false); return; }
     const tb = $("resTbl").querySelector("tbody");
     tb.innerHTML = data.reservations.length ? data.reservations.map((r) => `
-      <tr><td>${fmtDate(r.date, { weekday: "short", month: "short", day: "numeric" })}</td><td class="sid">${dn(r.seat_id)}</td>
+      <tr><td>${fmtDate(r.date, { weekday: "short", month: "short", day: "numeric" })}</td><td class="sid">${dn(r.seat_id)}<small class="where-sm">${esc(whereOf(r.seat_id))}</small></td>
       <td>${fmt12(r.start)}–${fmt12(r.end)}</td><td>${esc(r.name)}${r.booked_by ? `<br><small class="muted">booked by ${esc(r.booked_by)}</small>` : ""}</td><td>${esc(r.username || r.email)}</td><td>${esc(r.department)}</td>
       <td>${esc(r.notes)}</td><td><button class="sm-btn danger" data-cancel="${r.id}" data-label="${esc(r.name)} · ${dn(r.seat_id)} · ${r.date}">Cancel</button></td></tr>`).join("")
       : `<tr class="empty"><td colspan="8">No reservations match.</td></tr>`;
@@ -1425,7 +1602,11 @@
   // ------------------------------------------------------------------
   function applyConfig(cfg) {
     state.cfg = cfg; state.seats = {}; state.bookable = new Set(); state.closures = {};
-    for (const s of cfg.seats) { state.seats[s.id] = s; if (s.status === "shared") state.bookable.add(s.id); }
+    state.locations = cfg.locations || [];
+    for (const s of cfg.seats) state.seats[s.id] = s;
+    state.floorId = chooseFloor();
+    // only the current floor's cubes are on screen and bookable from the plan
+    for (const s of cfg.seats) if (s.status === "shared" && s.floor_id === state.floorId) state.bookable.add(s.id);
     for (const c of cfg.closures) state.closures[c.day] = c.reason || "";
     state.orgs = cfg.organizations || []; state.orgById = Object.fromEntries(state.orgs.map((o) => [o.id, o]));
     if (state.orgFilter && !["__none", "__mine"].includes(state.orgFilter) && !state.orgById[state.orgFilter]) state.orgFilter = "";
@@ -1436,8 +1617,7 @@
     $("orgFilter").value = state.orgFilter;
     $("orgLegend").innerHTML = $("rosterOrgLegend").innerHTML = state.orgs.map((o) => `<li><button type="button" class="org-chip ${state.orgFilter === o.id ? "on" : ""}" data-org="${o.id}"><span class="sw" style="background:${o.color};border-color:${o.color}"></span>${esc(o.name)}</button></li>`).join("");
     $("bulkOrg").innerHTML = orgOptions("", "— No organization —");
-    $("siteName").textContent = S().site_name;
-    document.querySelectorAll(".siteNameTxt").forEach((n) => (n.textContent = S().site_name));
+    renderWhere();
     const open = toMin(cfg.open), close = toMin(cfg.close), slot = cfg.slot_minutes;
     const clamp = (v, lo, hi) => toHHMM(Math.min(hi, Math.max(lo, Math.round(toMin(v) / slot) * slot)));
     const ws = clamp(state.winStart || "09:00", open, close - slot);
@@ -1550,7 +1730,8 @@
   // ------------------------------------------------------------------
   function bind() {
     const svg = $("plan"), tip = $("tooltip");
-    svg.addEventListener("click", (e) => { const g = e.target.closest(".seat[data-id]"); if (g) selectSeat(g.dataset.id); });
+    initPanZoom();
+    svg.addEventListener("click", (e) => { if (pz.dragged) return; const g = e.target.closest(".seat[data-id]"); if (g) selectSeat(g.dataset.id); });
     svg.addEventListener("keydown", (e) => {
       if (e.key !== "Enter" && e.key !== " ") return;
       const g = e.target.closest(".seat[data-id]"); if (g) { e.preventDefault(); selectSeat(g.dataset.id); }
@@ -1749,6 +1930,16 @@
       userAction(b.closest("tr").dataset.uid, b.dataset.act);
     });
     $("orgForm").addEventListener("submit", addOrg);
+    $("locForm").addEventListener("submit", addLocation);
+    // location / floor picker
+    const setFloor = (fid) => {
+      if (!fid || fid === state.floorId) return;
+      state.floorId = fid; store.set("ch_floor", fid);
+      state.selected = null; applyConfig(state.cfg); zoomFit(); renderSide();
+      refresh().catch(() => {});
+    };
+    $("floorTabs").addEventListener("click", (e) => { const b = e.target.closest("[data-floor]"); if (b) setFloor(b.dataset.floor); });
+    $("locSel").addEventListener("change", (e) => { const l = state.locations.find((x) => x.id === e.target.value); if (l?.floors[0]) setFloor((l.floors.find((f) => f.plan) || l.floors[0]).id); });
     $("selAll").addEventListener("change", (e) => {
       PLAN_SPACES.filter((p) => p.id).forEach((p) => (e.target.checked ? state.sel.add(p.id) : state.sel.delete(p.id)));
       syncPicks();
