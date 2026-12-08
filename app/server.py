@@ -245,6 +245,62 @@ def init_db():
                 conn.execute("DELETE FROM seats WHERE id=?", (sid,))
         for k, v in DEFAULT_SETTINGS.items():
             conn.execute("INSERT OR IGNORE INTO settings VALUES (?,?)", (k, json.dumps(v)))
+        seed_first_floor(conn)
+
+
+SEED_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "seed")
+FIRST_FLOOR_RE = re.compile(r"^\s*(floor\s*0?1|first\s+floor|1st\s+floor|level\s*1)\s*$", re.I)
+
+
+def seed_first_floor(conn):
+    """One time: put the traced First Floor plan (seed/first_floor.json) on the building that has the original
+    drawing. Uses that building's empty "Floor 1" (or adds one); never touches a floor that already has a plan."""
+    if conn.execute("SELECT 1 FROM settings WHERE key='seed_first_floor_v1'").fetchone():
+        return
+    done = lambda why: conn.execute("INSERT OR REPLACE INTO settings VALUES ('seed_first_floor_v1', ?)", (json.dumps(why),))
+    try:
+        data = json.load(open(os.path.join(SEED_DIR, "first_floor.json")))
+    except (OSError, ValueError):
+        return done("no seed file")
+    bf = conn.execute("SELECT * FROM floors WHERE plan='builtin' ORDER BY sort LIMIT 1").fetchone()
+    if not bf:
+        return done("no original floor")
+    lid = bf["location_id"]
+    floor = next((f for f in conn.execute("SELECT * FROM floors WHERE location_id=? AND plan IS NOT 'builtin' ORDER BY sort", (lid,))
+                  if FIRST_FLOOR_RE.match(f["name"] or "")), None)
+    if floor:
+        has_layout = floor["plan"] or (floor["layout"] and json.loads(floor["layout"]).get("items"))
+        if has_layout or conn.execute("SELECT 1 FROM seats WHERE floor_id=?", (floor["id"],)).fetchone():
+            return done("floor 1 already has a plan")
+        fid = floor["id"]
+    else:
+        fid = secrets.token_hex(6)
+        low = conn.execute("SELECT COALESCE(MIN(sort), 1) FROM floors WHERE location_id=?", (lid,)).fetchone()[0]
+        conn.execute("INSERT INTO floors (id, location_id, name, sort, plan) VALUES (?,?,?,?,?)", (fid, lid, "Floor 1", low - 1, None))
+    L = data["layout"]
+    sort0 = conn.execute("SELECT COALESCE(MAX(sort), 0) FROM seats").fetchone()[0]
+    items = []
+    for i, it in enumerate(L["items"]):
+        it = dict(it)
+        if it["type"] == "cube":
+            it["seat_id"] = "S" + secrets.token_hex(5)
+            conn.execute("INSERT INTO seats(id,type,status,assigned_to,note,sort,floor_id,number) VALUES (?,?,?,?,?,?,?,?)",
+                         (it["seat_id"], "workstation", "shared", "", "", sort0 + i + 1, fid, it["number"]))
+        items.append(it)
+    layout = {"width": L["width"], "height": L["height"], "items": items, "outline": L.get("outline") or [],
+              "show_image": bool(L.get("show_image", True)), "image_opacity": float(L.get("image_opacity") or 0.35)}
+    image = None
+    try:
+        with open(os.path.join(SEED_DIR, "first_floor.png"), "rb") as fh:
+            png = fh.read()
+        os.makedirs(PLANS_DIR, exist_ok=True)
+        image = f"{fid}-{secrets.token_hex(4)}.png"
+        with open(os.path.join(PLANS_DIR, image), "wb") as fh:
+            fh.write(png)
+    except OSError:
+        image = None
+    conn.execute("UPDATE floors SET layout=?, plan='drawn', image=? WHERE id=?", (json.dumps(layout), image, fid))
+    done("added")
 
 
 def get_settings(conn, location_id=None):

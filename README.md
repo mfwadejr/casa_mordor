@@ -166,3 +166,7 @@ Admins, booking agents and group admins can pick **Someone without an account…
 ### Floor plan files (import / export)
 
 In the floor plan editor, **Export** downloads the floor as a `.floorplan.json` file (layout, building outline and tracing image), and **Import…** loads one onto any floor that isn't the original drawing. Cubes with the same number as existing ones keep their bookings; nothing changes until you click **Save floor plan**. Wide floors get larger room and cube labels so they stay readable when the whole floor is shown.
+
+### Built-in First Floor
+
+On first start of this version, the traced First Floor plan (`app/seed/`) is added to the building that has the original drawing: it fills that building's empty "Floor 1" (or adds one) with 25 bookable cubicles (001–024, 131-001), the rooms, and a tracing image. It runs once and never touches a floor that already has a plan.
