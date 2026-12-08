@@ -285,17 +285,18 @@
     el("rect", { class: "ring", x: x + 7, y: y + 7, width: w - 14, height: h - 14, rx: 5 }, g); // selection ring, above the fill
     // One desk style for every space: work surface on the top/bottom wall,
     // 64-unit return on the left/right side, monitor bar, chair facing the desk.
+    // ret: which side the return is on; "both" makes a U-shaped desk
     const desk = s.desk || "top", ret = s.ret || "right";
-    const rx = ret === "right" ? x + w - 28 : x + 12;
-    const cx = x + w / 2 + (ret === "right" ? -6 : 6);
+    const rxs = ret === "both" ? [x + 12, x + w - 28] : [ret === "right" ? x + w - 28 : x + 12];
+    const cx = x + w / 2 + (ret === "right" ? -6 : ret === "left" ? 6 : 0);
     if (desk === "bottom") {
       el("rect", { class: "desk", x: x + 12, y: y + h - 28, width: w - 24, height: 16, rx: 2 }, g);
-      el("rect", { class: "desk", x: rx, y: y + h - 76, width: 16, height: 64, rx: 2 }, g);
+      for (const rx of rxs) el("rect", { class: "desk", x: rx, y: y + h - 76, width: 16, height: 64, rx: 2 }, g);
       el("rect", { class: "desk", x: x + w / 2 - 18, y: y + h - 19, width: 36, height: 4, rx: 1 }, g);
       chair(g, cx, y + h - 44, true);
     } else {
       el("rect", { class: "desk", x: x + 12, y: y + 12, width: w - 24, height: 16, rx: 2 }, g);
-      el("rect", { class: "desk", x: rx, y: y + 12, width: 16, height: 64, rx: 2 }, g);
+      for (const rx of rxs) el("rect", { class: "desk", x: rx, y: y + 12, width: 16, height: 64, rx: 2 }, g);
       el("rect", { class: "desk", x: x + w / 2 - 18, y: y + 15, width: 36, height: 4, rx: 1 }, g);
       chair(g, cx, y + 44);
     }
@@ -1079,7 +1080,7 @@
     box.innerHTML = `<h4>${{ cube: "Cube", room: "Room", corridor: "Corridor", label: "Label" }[it.type]}</h4>
       ${it.type === "cube" ? `<label>Number<input data-prop="number" value="${esc(it.number || "")}" maxlength="12"></label>
         <div class="ed-2"><label>Desk<select data-prop="desk"><option value="top" ${it.desk !== "bottom" ? "selected" : ""}>Top wall</option><option value="bottom" ${it.desk === "bottom" ? "selected" : ""}>Bottom wall</option></select></label>
-        <label>Return<select data-prop="ret"><option value="right" ${it.ret !== "left" ? "selected" : ""}>Right</option><option value="left" ${it.ret === "left" ? "selected" : ""}>Left</option></select></label></div>
+        <label>Return<select data-prop="ret"><option value="right" ${it.ret !== "left" && it.ret !== "both" ? "selected" : ""}>Right</option><option value="left" ${it.ret === "left" ? "selected" : ""}>Left</option><option value="both" ${it.ret === "both" ? "selected" : ""}>Both sides (U-shape)</option></select></label></div>
         ${it.seat_id ? `<p class="hint">Saved cube: renumbering keeps its bookings and settings.</p>` : `<p class="hint">New cube: it becomes bookable (shared) when you save.</p>`}`
       : `<label>Label<input data-prop="label" value="${esc(it.label || "")}" maxlength="40" placeholder="${it.type === "corridor" ? "Corridor" : it.type === "room" ? "e.g. T130" : "e.g. Break room"}"></label>`
         + (it.type === "room" ? `<label>Description <span class="opt">(optional)</span><input data-prop="sub" value="${esc(it.sub || "")}" maxlength="40" placeholder="e.g. Conference room"></label>` : "")}

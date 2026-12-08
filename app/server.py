@@ -246,10 +246,40 @@ def init_db():
         for k, v in DEFAULT_SETTINGS.items():
             conn.execute("INSERT OR IGNORE INTO settings VALUES (?,?)", (k, json.dumps(v)))
         seed_first_floor(conn)
+        fix_first_floor_desks(conn)
 
 
 SEED_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "seed")
 FIRST_FLOOR_RE = re.compile(r"^\s*(floor\s*0?1|first\s+floor|1st\s+floor|level\s*1)\s*$", re.I)
+
+
+# corrections to the shipped First Floor: returns on the shared wall of back-to-back pairs, U-shaped desk in 131-001.
+# (number, value it shipped with, corrected value) - only applied where the cube still has the shipped value
+FIRST_FLOOR_FIXES = [("016", "left", "right"), ("015", "left", "right"), ("017", "right", "left"), ("018", "right", "left"),
+                     ("020", "left", "right"), ("019", "left", "right"), ("021", "right", "left"), ("022", "right", "left"),
+                     ("131-001", "right", "both")]
+
+
+def fix_first_floor_desks(conn):
+    if conn.execute("SELECT 1 FROM settings WHERE key='first_floor_desks_v2'").fetchone():
+        return
+    fixed = 0
+    for f in conn.execute("SELECT id, layout FROM floors WHERE plan='drawn' AND layout IS NOT NULL").fetchall():
+        try:
+            L = json.loads(f["layout"])
+        except ValueError:
+            continue
+        cubes = {str(i.get("number")): i for i in L.get("items", []) if i.get("type") == "cube"}
+        if "131-001" not in cubes or "015" not in cubes:   # only the traced First Floor
+            continue
+        n = 0
+        for num, old, new in FIRST_FLOOR_FIXES:
+            it = cubes.get(num)
+            if it and it.get("ret", "right") == old:
+                it["ret"] = new; n += 1
+        if n:
+            conn.execute("UPDATE floors SET layout=? WHERE id=?", (json.dumps(L), f["id"])); fixed += n
+    conn.execute("INSERT OR REPLACE INTO settings VALUES ('first_floor_desks_v2', ?)", (json.dumps(fixed),))
 
 
 def seed_first_floor(conn):
@@ -1463,7 +1493,7 @@ class Handler(SimpleHTTPRequestHandler):
                     numbers.add(number.lower())
                     sid = it.get("seat_id") if it.get("seat_id") in existing else None
                     c.update(number=number, desk=it.get("desk") if it.get("desk") in ("top", "bottom", "left", "right") else "top",
-                             ret=it.get("ret") if it.get("ret") in ("left", "right") else "right", seat_id=sid)
+                             ret=it.get("ret") if it.get("ret") in ("left", "right", "both") else "right", seat_id=sid)
                 else:
                     c["label"] = str(it.get("label", "")).strip()[:40]
                     if it["type"] == "room" and str(it.get("sub", "")).strip():
