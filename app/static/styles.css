@@ -891,3 +891,5 @@ svg[data-wide="1"] .p-room-tag { font-size: 16px; }
 body.in-rooms #floorGroup, body.in-rooms #windowGroup, body.in-rooms #orgFilterGroup, body.in-rooms #stats { display: none !important; }
 @media print { body.print-rooms .rc-col { background: #fff !important; } }
 #edSide label.check { flex-direction: row; align-items: center; gap: 8px; font-weight: 600; } #edSide label.check input { width: auto; margin: 0; }
+.seat .room-chair { fill: #fff; stroke: #c3cad5; stroke-width: 1.5; pointer-events: none; }
+.seat.na .room-chair, .seat.oos .room-chair { opacity: .6; }

@@ -335,10 +335,17 @@
   function drawRoomSpace(g, s) {
     const { x, y, w, h } = s;
     g.dataset.kind = "room";
-    // a table shape so it reads as a meeting room
-    const tw = Math.min(w * 0.5, 220), th = Math.min(h * 0.22, 46);
-    el("rect", { class: "room-table", x: x + w / 2 - tw / 2, y: y + h / 2 + 22, width: tw, height: th, rx: th / 2 }, g);
-    seatLabels(g, s, x + w / 2, y + h / 2 - 2, y + h / 2 - 16);
+    // a meeting table with chairs along both long sides, so it reads as a conference room
+    const ty = y + h * 0.38;   // name a little above the middle, table below the "Conference room" line
+    const tw = Math.min(w * 0.55, 240), th = Math.min(h * 0.16, 34), tx = x + w / 2 - tw / 2, tyT = ty + 46;
+    const n = Math.max(2, Math.floor(tw / 34)), gap = tw / n;
+    for (let i = 0; i < n; i++) {
+      const cx = tx + gap * (i + 0.5);
+      el("rect", { class: "room-chair", x: cx - 8, y: tyT - 15, width: 16, height: 12, rx: 4 }, g);
+      el("rect", { class: "room-chair", x: cx - 8, y: tyT + th + 3, width: 16, height: 12, rx: 4 }, g);
+    }
+    el("rect", { class: "room-table", x: tx, y: tyT, width: tw, height: th, rx: 6 }, g);
+    seatLabels(g, s, x + w / 2, ty, ty - 14);
   }
   function seatLabels(g, s, cx, ty, tyB) {
     const { w } = s;
