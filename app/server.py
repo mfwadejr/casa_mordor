@@ -27,6 +27,15 @@ from urllib.parse import parse_qs, urlparse
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(HERE, "static")
 DB_PATH = os.environ.get("DB_PATH", os.path.join(HERE, "data", "reservations.db"))
+def _read_version():
+    try:
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "VERSION")) as fh:
+            return fh.read().strip()[:60]
+    except OSError:
+        return "dev"
+
+
+APP_VERSION = _read_version()   # "<commit> <build time>", written by the GitHub build
 PLANS_DIR = os.path.join(os.path.dirname(DB_PATH), "plans")   # uploaded floor plan images
 IMAGE_TYPES = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif"}
 PORT = int(os.environ.get("PORT", "8080"))
@@ -814,7 +823,7 @@ class Handler(SimpleHTTPRequestHandler):
         try:
             # ----- public -----
             if method == "GET" and path == "/api/health":
-                return self.send_json(200, {"ok": True})
+                return self.send_json(200, {"ok": True, "version": APP_VERSION})
             if method == "GET" and path == "/api/config":
                 return self.config()
             if method == "GET" and path == "/api/reservations":

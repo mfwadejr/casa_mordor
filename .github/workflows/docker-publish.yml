@@ -20,6 +20,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # stamp the build so the app can show which version is running
+      - name: Version stamp
+        run: echo "${GITHUB_SHA::7} $(TZ=America/New_York date '+%b %-d, %Y %-I:%M %p')" > app/VERSION
+
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
 

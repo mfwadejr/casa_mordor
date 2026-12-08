@@ -2489,6 +2489,8 @@
     $("upMine").addEventListener("click", () => { pop(false); goView("mine"); });
     $("upPw").addEventListener("click", () => { pop(false); openPwModal(false); });
     $("upOut").addEventListener("click", () => { pop(false); signOut(); });
+    // which version of the app is running (shown at the bottom of the user menu)
+    fetch("/api/health").then((r) => r.json()).then((h) => { $("upVer").textContent = h.version && h.version !== "dev" ? `Version ${h.version}` : "Version: development copy"; }).catch(() => {});
     document.addEventListener("click", (e) => {
       const c = e.target.closest("[data-copy]"); if (!c) return;
       try { navigator.clipboard.writeText(c.dataset.copy); c.textContent = "Copied"; } catch { /* ignore */ }
