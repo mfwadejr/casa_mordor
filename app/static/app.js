@@ -289,20 +289,23 @@
     const desk = s.desk || "top", ret = s.ret || "right";
     const rxs = ret === "both" ? [x + 12, x + w - 28] : [ret === "right" ? x + w - 28 : x + 12];
     const cx = x + w / 2 + (ret === "right" ? -6 : ret === "left" ? 6 : 0);
+    // a U-shape has a return on both sides of the number, so its returns are shorter to keep the number clear
+    const rl = ret === "both" ? Math.min(64, Math.round(h * 0.38)) : 64;
     if (desk === "bottom") {
       el("rect", { class: "desk", x: x + 12, y: y + h - 28, width: w - 24, height: 16, rx: 2 }, g);
-      for (const rx of rxs) el("rect", { class: "desk", x: rx, y: y + h - 76, width: 16, height: 64, rx: 2 }, g);
+      for (const rx of rxs) el("rect", { class: "desk", x: rx, y: y + h - 12 - rl, width: 16, height: rl, rx: 2 }, g);
       el("rect", { class: "desk", x: x + w / 2 - 18, y: y + h - 19, width: 36, height: 4, rx: 1 }, g);
       chair(g, cx, y + h - 44, true);
     } else {
       el("rect", { class: "desk", x: x + 12, y: y + 12, width: w - 24, height: 16, rx: 2 }, g);
-      for (const rx of rxs) el("rect", { class: "desk", x: rx, y: y + 12, width: 16, height: 64, rx: 2 }, g);
+      for (const rx of rxs) el("rect", { class: "desk", x: rx, y: y + 12, width: 16, height: rl, rx: 2 }, g);
       el("rect", { class: "desk", x: x + w / 2 - 18, y: y + 15, width: 36, height: 4, rx: 1 }, g);
       chair(g, cx, y + 44);
     }
     if (!s.id) return;
     // labels sit on the open side; they move up a little when an organization badge is shown
-    const ty = desk === "bottom" ? y + 30 : y + h - 30;
+    // U-shape: the number sits below the chair, on the open floor of the cube
+    const ty = desk === "bottom" ? y + 30 : ret === "both" ? Math.min(y + h - 10, Math.max(y + h - 30, y + 78)) : y + h - 30;
     const tyB = desk === "bottom" ? y + 28 : y + h - 44;
     g.dataset.ty = ty; g.dataset.tyb = tyB; g.dataset.cx = cx; g.dataset.maxw = w - 28;
     const t1 = el("text", { class: "sid", x: cx, y: ty, "text-anchor": "middle" }, g); t1.textContent = s.label ?? dn(s.id);
