@@ -620,13 +620,14 @@ body.modal-open { overflow: hidden; }
 .seat.acc-locked .cell { stroke-dasharray: 5 4; }
 .seat.acc-locked.selected { opacity: .85; }
 .seat.acc-locked.dim, .seat.dim { opacity: .22; }
-.access-legend { border-top: 1px dashed var(--line); padding-top: 6px; margin-top: 2px; }
+.legend-row { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px 14px; }
+.access-legend { border-left: 1px solid var(--line); padding-left: 14px; }
 .access-legend:empty { display: none; }
 .acc-sw { display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; font-size: 10px; vertical-align: -4px; background: #fff; border: 1px solid #d9dfe8; }
 .acc-sw.yours { background: #fff5db; border-color: #e7b93c; color: #b07800; font-weight: 700; font-size: 11px; }
 .acc-sw.open { background: var(--free); border-color: var(--free-stroke); }
 .acc-sw.locked { opacity: .7; }
-.access-legend .acc-for { margin-left: auto; color: #8a5a00; font-size: 12px; }
+.access-legend .acc-for { color: #8a5a00; font-size: 12px; }
 .tip-acc { display: inline-block; margin-top: 3px; font-size: 11.5px; } .tip-acc.yours { color: #ffd76a; } .tip-acc.locked { color: #ffb4a8; } .tip-acc.open { color: #9fe3c8; }
 
 /* ---------- Users > Edit: live "what they can book" preview ---------- */
@@ -666,3 +667,4 @@ body.modal-open { overflow: hidden; }
 .seat.acc-na.dim { opacity: .22; }
 .seat.acc-yours-desk .acc-mark circle { fill: #fff5db; stroke: #e7b93c; }
 .seat.acc-yours-desk .acc-mark text { fill: #b07800; font-size: 12px; font-weight: 700; }
+.legend-row.start { justify-content: flex-start; }

@@ -323,7 +323,8 @@
     }
   }
   const showAccessFor = () => (state.user ? bookingFor() : null);
-  const accessLegendHtml = (who) => `<li class="acc-k"><span class="acc-sw yours">★</span>${who.id === state.user.id ? "Your" : "Their"} organization (priority)</li><li class="acc-k"><span class="acc-sw open"></span>Can book</li><li class="acc-k"><span class="acc-sw locked">🔒</span>Can't book</li>${who.id !== state.user.id ? `<li class="acc-for">Showing for <b>${esc(who.name)}</b></li>` : ""}`;
+  // no "can book" item: an unmarked cube is bookable, and green already means Available
+  const accessLegendHtml = (who) => `<li class="acc-k"><span class="acc-sw yours">★</span>${who.id === state.user.id ? "Your" : "Their"} organization</li><li class="acc-k"><span class="acc-sw locked">🔒</span>Faded = can't book</li>${who.id !== state.user.id ? `<li class="acc-for">Showing for <b>${esc(who.name)}</b></li>` : ""}`;
   // ★ beside the cube number in the roster when it's their organization's space (doesn't depend on the date)
   const rosterStar = (id) => access(showAccessFor(), id)?.k === "yours" ? `<span class="rstar" title="${showAccessFor()?.id === state.user?.id ? "Your" : "Their"} organization's space (priority)">★</span>` : "";
 
@@ -1140,7 +1141,7 @@
               <div class="lbl">What ${esc(u.first_name)} can book <span class="opt">(updates as you change things)</span></div>
               <div class="seg sm" id="euWhen"><button type="button" data-d="0" class="on">Today</button><button type="button" data-d="1">Tomorrow</button><button type="button" data-d="7">In a week</button></div>
               <svg id="euPlan" class="eu-plan" role="img" aria-label="Floor plan preview"></svg>
-              <ul class="legend eu-legend"><li><span class="acc-sw yours">★</span>Their organization</li><li><span class="acc-sw open"></span>Can book</li><li><span class="acc-sw locked">🔒</span>Can't book</li></ul>
+              <ul class="legend eu-legend"><li><span class="acc-sw yours">★</span>Their organization</li><li><span class="acc-sw locked">🔒</span>Faded = can't book</li></ul>
               <p class="hint" id="euPrevNote"></p>
             </div>
             <button type="submit" hidden></button></form>`;
