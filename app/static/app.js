@@ -270,9 +270,13 @@
   function roomLabel(g, it) {
     const base = g.ownerSVGElement?.dataset.wide === "1" ? 24 : 13, len = (it.label || "").length || 1;
     const fs = Math.max(8, Math.min(base, (it.w - 8) / (0.66 * len), it.h * 0.6));
-    const t = el("text", { class: "p-room-label", x: it.x + it.w / 2, y: it.y + it.h / 2 + fs * 0.36, "text-anchor": "middle",
+    const sub = it.type === "room" && it.sub ? it.sub : "", ss = Math.min(fs * 0.8, (it.w - 8) / (0.6 * (sub.length || 1)));
+    const y = it.y + it.h / 2 + fs * 0.36 - (sub ? ss * 0.7 : 0);
+    const t = el("text", { class: "p-room-label", x: it.x + it.w / 2, y, "text-anchor": "middle",
       ...(fs < base ? { style: `font-size:${fs.toFixed(1)}px` } : {}) }, g);
     t.textContent = it.label || "";
+    // a description under the name, like "Conference room"
+    if (sub) { const d = el("text", { class: "p-room-sub", x: it.x + it.w / 2, y: y + ss * 1.35, "text-anchor": "middle", style: `font-size:${Math.max(7, ss).toFixed(1)}px` }, g); d.textContent = sub; }
   }
   function drawSpace(layer, s) {
     const g = el("g", { class: s.id ? "seat na" : "seat ctx", ...(s.id ? { "data-id": s.id } : {}) }, layer);
@@ -1077,7 +1081,8 @@
         <div class="ed-2"><label>Desk<select data-prop="desk"><option value="top" ${it.desk !== "bottom" ? "selected" : ""}>Top wall</option><option value="bottom" ${it.desk === "bottom" ? "selected" : ""}>Bottom wall</option></select></label>
         <label>Return<select data-prop="ret"><option value="right" ${it.ret !== "left" ? "selected" : ""}>Right</option><option value="left" ${it.ret === "left" ? "selected" : ""}>Left</option></select></label></div>
         ${it.seat_id ? `<p class="hint">Saved cube: renumbering keeps its bookings and settings.</p>` : `<p class="hint">New cube: it becomes bookable (shared) when you save.</p>`}`
-      : `<label>Label<input data-prop="label" value="${esc(it.label || "")}" maxlength="40" placeholder="${it.type === "corridor" ? "Corridor" : "e.g. Break room"}"></label>`}
+      : `<label>Label<input data-prop="label" value="${esc(it.label || "")}" maxlength="40" placeholder="${it.type === "corridor" ? "Corridor" : it.type === "room" ? "e.g. T130" : "e.g. Break room"}"></label>`
+        + (it.type === "room" ? `<label>Description <span class="opt">(optional)</span><input data-prop="sub" value="${esc(it.sub || "")}" maxlength="40" placeholder="e.g. Conference room"></label>` : "")}
       <div class="ed-2"><label>X<input type="number" data-prop="x" value="${it.x}" step="5"></label><label>Y<input type="number" data-prop="y" value="${it.y}" step="5"></label></div>
       <div class="ed-2"><label>Width<input type="number" data-prop="w" value="${it.w}" min="10" step="5"></label><label>Height<input type="number" data-prop="h" value="${it.h}" min="10" step="5"></label></div>`;
   }

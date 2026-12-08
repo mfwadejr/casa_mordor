@@ -1410,6 +1410,8 @@ class Handler(SimpleHTTPRequestHandler):
                              ret=it.get("ret") if it.get("ret") in ("left", "right") else "right", seat_id=sid)
                 else:
                     c["label"] = str(it.get("label", "")).strip()[:40]
+                    if it["type"] == "room" and str(it.get("sub", "")).strip():
+                        c["sub"] = str(it["sub"]).strip()[:40]
                 clean.append(c)
             removed = [sid for sid in existing if sid not in {c.get("seat_id") for c in clean}]
             upcoming = conn.execute(
