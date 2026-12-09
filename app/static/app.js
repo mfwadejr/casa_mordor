@@ -679,7 +679,9 @@
     }
     return offices;
   }
-  const orgFullName = (o) => (o ? (o.office ? `${o.office}/` : "") + o.label.replace(" · ", " · ") : "");
+  // office symbol first: "DT/EI/NT/NO · Tools", "DT/EI/NT/NPA"
+  const orgPath = (o) => (o ? (o.office ? `${o.office}/` : "") + o.org + (o.tag ? ` · ${o.tag}` : "") : "");
+  const orgFullName = orgPath;
   function orgLegendHtml() {
     const chip = (o, label, cls = "") => `<button type="button" class="org-chip ${cls} ${state.orgFilter === o.id ? "on" : ""}" data-org="${o.id}" title="${esc(orgFullName(o))}"><span class="sw" style="background:${o.color};border-color:${o.color}"></span>${esc(label)}</button>`;
     return orgTree().map((off) => `<li class="org-office">${off.office ? `<span class="org-office-lbl">${esc(off.office)}</span>` : ""}<div class="org-office-row">${
@@ -696,7 +698,7 @@
   };
   function rowHead(id, cls = "rowh") {
     const seat = state.seats[id] || {}, org = state.orgById[seat.org_id];
-    const sub = seat.status === "assigned" ? "Assigned" : seat.status === "out_of_service" ? "Out of service" : org ? esc(org.name) : typeLabel(id);
+    const sub = seat.status === "assigned" ? "Assigned" : seat.status === "out_of_service" ? "Out of service" : org ? esc(org.label) : typeLabel(id);
     return `<td class="${cls} st-${seat.status}">${org ? `<i class="org-dot" style="background:${org.color}"></i>` : ""}${dn(id)}${rosterStar(id)}<small>${sub}</small></td>`;
   }
   // a booking bar: full name, shortened to username / initials after layout if it doesn't fit
@@ -777,7 +779,7 @@
     for (const id of rosterIds()) {
       const seat = state.seats[id] || { status: "assigned" };
       const org = state.orgById[seat.org_id];
-      const sub = seat.status === "assigned" ? "Assigned" : seat.status === "out_of_service" ? "Out of service" : org ? esc(org.name) : typeLabel(id);
+      const sub = seat.status === "assigned" ? "Assigned" : seat.status === "out_of_service" ? "Out of service" : org ? esc(org.label) : typeLabel(id);
       let track;
       if (c) track = `<div class="g-track closed" title="${esc(c)}"></div>`;
       else if (seat.status === "assigned") track = `<div class="g-track assigned"><span class="mlabel">${esc(seat.assigned_to || "Assigned")}</span></div>`;
@@ -898,7 +900,7 @@
     authTab(allowSignup ? tab : "in");
     $("siMsg").className = note ? "form-msg err" : "form-msg"; $("siMsg").textContent = note;
     $("suMsg").textContent = ""; $("suMsg").className = "form-msg";
-    $("suOrg").innerHTML = `<option value="">— None —</option>` + state.orgs.map((o) => `<option value="${esc(o.name)}">${esc(o.name)}</option>`).join("");
+    $("suOrg").innerHTML = `<option value="">— None —</option>` + state.orgs.map((o) => `<option value="${esc(o.name)}">${esc(orgPath(o))}</option>`).join("");
     $("authModal").hidden = false;
     $("authClose").hidden = document.body.classList.contains("locked");
     setTimeout(() => (tab === "up" && allowSignup ? $("suFirst") : $("siUser")).focus(), 30);
@@ -1534,7 +1536,7 @@
     renderSpaces();
   }
   const orgOptions = (sel, none = "— None —") =>
-    `<option value="">${none}</option>` + state.orgs.map((o) => `<option value="${o.id}" ${o.id === sel ? "selected" : ""}>${esc(o.name)}</option>`).join("");
+    `<option value="">${none}</option>` + state.orgs.map((o) => `<option value="${o.id}" ${o.id === sel ? "selected" : ""}>${esc(orgPath(o))}</option>`).join("");
 
   function renderSpaces() {
     const sw = whereFilter("sp", { all: false, onChange: () => { state.sel.clear(); renderSpaces(); paintMini(); } });
@@ -1793,9 +1795,9 @@
     $("orgOrgList").innerHTML = [...new Set(state.orgs.map((o) => o.org))].sort().map((x) => `<option value="${esc(x)}">`).join("");
     const row = (o, isTag) => `
       <tr data-org="${o.id}" class="${isTag ? "org-tag-row" : "org-main-row"}">
+        <td>${isTag ? `<span class="muted-sm">${esc(o.office || "—")}</span>` : `<input data-of="office" value="${esc(o.office)}" maxlength="40" placeholder="None" list="orgOfficeList" aria-label="Office symbol">`}</td>
         <td>${isTag ? `<span class="tag-indent">↳</span><input data-of="tag" value="${esc(o.tag)}" maxlength="30" aria-label="Tag">`
                     : `<input data-of="org" value="${esc(o.org)}" maxlength="30" aria-label="Organization">`}</td>
-        <td>${isTag ? `<span class="muted-sm">${esc(o.office || "—")}</span>` : `<input data-of="office" value="${esc(o.office)}" maxlength="40" placeholder="None" list="orgOfficeList" aria-label="Office symbol">`}</td>
         <td><span class="color-field"><input type="color" data-of="color" value="${o.color}"></span></td>
         <td><div class="org-spaces">${orgSpaceChips(o.id)}<button class="sm-btn" data-ospaces type="button">${o.spaces ? "Change" : "Choose spaces"}</button></div></td>
         <td><div class="org-spaces">${(o.managers || []).length ? `<span class="sp-chips">${o.managers.map((m) => `<span class="mgr-chip" title="${esc(m.name)}">${esc(m.username)}</span>`).join("")}</span>` : `<span class="muted-sm">None</span>`}<button class="sm-btn" data-omgr type="button">${(o.managers || []).length ? "Change" : "Choose"}</button></div></td>
@@ -1877,7 +1879,7 @@
   const pickedOrgs = () => [...document.querySelectorAll("#euExtra .opick.on:not([hidden])")].map((b) => b.dataset.oid);
 
   async function loadUsers() {
-    $("nuOrg").innerHTML = `<option value="">— None —</option>` + state.orgs.map((o) => `<option value="${esc(o.name)}">${esc(o.name)}</option>`).join("");
+    $("nuOrg").innerHTML = `<option value="">— None —</option>` + state.orgs.map((o) => `<option value="${esc(o.name)}">${esc(orgPath(o))}</option>`).join("");
     try { const r = await api("/api/admin/users"); state.users = r.users; state.me = r.me; } catch (e) { toast(e.message, false); return; }
     renderUsers(); loadBookFor();
   }
@@ -1917,7 +1919,7 @@
         return loadUsers();
       }
       if (act === "edit") {
-        const orgs = `<option value="">— None —</option>` + state.orgs.map((o) => `<option value="${esc(o.name)}" ${o.name === u.org ? "selected" : ""}>${esc(o.name)}</option>`).join("");
+        const orgs = `<option value="">— None —</option>` + state.orgs.map((o) => `<option value="${esc(o.name)}" ${o.name === u.org ? "selected" : ""}>${esc(orgPath(o))}</option>`).join("");
         const html = `<form class="edit-user has-preview" id="editUserForm"><div class="eu-fields">
             <div class="row two"><label>First name<input id="euFirst" value="${esc(u.first_name)}" maxlength="40"></label><label>Last name<input id="euLast" value="${esc(u.last_name)}" maxlength="40"></label></div>
             <label>Primary organization<select id="euOrg">${orgs}</select></label>
@@ -2275,8 +2277,8 @@
     // toolbar filter + legend
     $("orgFilterGroup").hidden = !state.orgs.length;
     $("orgFilter").innerHTML = `<option value="">All organizations</option><option value="__mine">★ My spaces (can book)</option>`
-      + orgTree().flatMap((off) => off.orgs).map((g) => !g.tags.length ? (g.base ? `<option value="${g.base.id}">${esc(g.org)}</option>` : "")
-          : `<option value="org:${esc(g.org)}">All of ${esc(g.org)}</option>` + (g.base ? `<option value="${g.base.id}">\u00a0\u00a0${esc(g.org)} (no tag)</option>` : "")
+      + orgTree().flatMap((off) => off.orgs).map((g) => !g.tags.length ? (g.base ? `<option value="${g.base.id}">${esc(orgPath(g.base))}</option>` : "")
+          : `<option value="org:${esc(g.org)}">All of ${esc(orgPath(g.base || g.tags[0]).split(" · ")[0])}</option>` + (g.base ? `<option value="${g.base.id}">\u00a0\u00a0${esc(g.org)} (no tag)</option>` : "")
             + g.tags.map((t) => `<option value="${t.id}">\u00a0\u00a0${esc(g.org)} · ${esc(t.tag)}</option>`).join("")).join("")
       + `<option value="__none">No organization</option>`;
     $("orgFilter").value = state.orgFilter;
@@ -2421,7 +2423,7 @@
       <div class="rc-corner"></div>
       ${rooms.map((r) => {
         const org = state.orgById[r.org_id], a = access(showAccessFor(), r.id);
-        const note = r.status === "out_of_service" ? "Out of service" : r.status === "assigned" ? `Assigned · ${esc(r.assigned_to || "")}` : org ? esc(org.name) : "Open to everyone";
+        const note = r.status === "out_of_service" ? "Out of service" : r.status === "assigned" ? `Assigned · ${esc(r.assigned_to || "")}` : org ? esc(orgPath(org)) : "Open to everyone";
         return `<div class="rc-head${r.status !== "shared" ? " off" : ""}"><b>${esc(r.number)}</b><small>${esc(r.floor.name)} · ${note}${a?.k === "locked" && r.status === "shared" ? " · 🔒" : ""}</small></div>`;
       }).join("")}
       <div class="rc-times" style="height:${H}px">${hours.map((m) => `<span style="top:${y(m)}px">${m % 1440 === 0 && m ? "Midnight" : fmt12(toHHMM(m % 1440)).replace(":00", "")}</span>`).join("")}</div>
@@ -2531,7 +2533,7 @@
         const org = state.orgById[seat.org_id];
         const a = access(showAccessFor(), id);
         const sched = list.length ? list.map((r) => `${fmt12(r.start)}–${fmt12(r.end)} · ${esc(r.name)}${r.guest ? " (guest)" : ""}`).join("<br>") : "No bookings yet";
-        tip.innerHTML = `<div class="tip-h"><b>${dn(id)}</b> · ${esc(seat.label)}${org ? ` <span class="tip-org" style="--c:${org.color}">${esc(org.name)}</span>` : ""}</div>` +
+        tip.innerHTML = `<div class="tip-h"><b>${dn(id)}</b> · ${esc(seat.label)}${org ? ` <span class="tip-org" style="--c:${org.color}">${esc(orgPath(org))}</span>` : ""}</div>` +
           (a ? `<div class="tip-acc ${a.k}"><b>${a.k === "yours" ? "★" : a.k === "locked" ? "🔒" : "✓"} ${esc(a.head)}</b>${a.detail ? `<span>${esc(a.detail)}</span>` : ""}</div>` : "") +
           `<div class="tip-sched${a?.k === "locked" ? " muted" : ""}"><span class="tip-lbl">${fmtDate(state.date, { weekday: "short", month: "short", day: "numeric" })}</span>${sched}</div>` +
           `<div class="tip-foot">${a?.k === "locked" ? "Click for details" : "Click to reserve"}</div>`;
