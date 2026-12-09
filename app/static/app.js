@@ -667,25 +667,30 @@
     return segs.reduce((n, [a, b]) => n + (b - a), 0) >= we - ws ? "booked" : "partial";
   }
   // organization filter (toolbar or legend): rows of other organizations are faded
-  // organizations grouped under their top level, in order; ungrouped ones stand alone ([ "", [org] ])
-  function orgGroups() {
-    const out = [], at = new Map();
+  // office symbol › organization › tags, in order: [{ office, orgs: [{ org, base, tags: [] }] }]
+  function orgTree() {
+    const offices = [], byOffice = new Map();
     for (const o of state.orgs) {
-      if (!o.group) { out.push(["", [o]]); continue; }
-      if (!at.has(o.group)) { at.set(o.group, out.length); out.push([o.group, []]); }
-      out[at.get(o.group)][1].push(o);
+      let off = byOffice.get(o.office);
+      if (!off) { off = { office: o.office, orgs: [], byOrg: new Map() }; byOffice.set(o.office, off); offices.push(off); }
+      let g = off.byOrg.get(o.org.toLowerCase());
+      if (!g) { g = { org: o.org, base: null, tags: [] }; off.byOrg.set(o.org.toLowerCase(), g); off.orgs.push(g); }
+      if (o.tag) g.tags.push(o); else g.base = o;
     }
-    return out;
+    return offices;
   }
+  const orgFullName = (o) => (o ? (o.office ? `${o.office}/` : "") + o.label.replace(" · ", " · ") : "");
   function orgLegendHtml() {
-    const chip = (o, label) => `<li><button type="button" class="org-chip ${state.orgFilter === o.id ? "on" : ""}" data-org="${o.id}" title="${esc(o.name)}"><span class="sw" style="background:${o.color};border-color:${o.color}"></span>${esc(label)}</button></li>`;
-    return orgGroups().map(([g, list]) => g
-      ? `<li class="org-grp"><button type="button" class="org-grp-btn ${state.orgFilter === "grp:" + g ? "on" : ""}" data-org="grp:${esc(g)}" title="Show all of ${esc(g)}">${esc(g)}</button></li>${list.map((o) => chip(o, o.short || o.name)).join("")}`
-      : chip(list[0], list[0].name)).join("");
+    const chip = (o, label, cls = "") => `<button type="button" class="org-chip ${cls} ${state.orgFilter === o.id ? "on" : ""}" data-org="${o.id}" title="${esc(orgFullName(o))}"><span class="sw" style="background:${o.color};border-color:${o.color}"></span>${esc(label)}</button>`;
+    return orgTree().map((off) => `<li class="org-office">${off.office ? `<span class="org-office-lbl">${esc(off.office)}</span>` : ""}<div class="org-office-row">${
+      off.orgs.map((g) => !g.tags.length
+        ? (g.base ? `<span class="org-set">${chip(g.base, g.org, "org-main")}</span>` : "")
+        : `<span class="org-set"><button type="button" class="org-grp-btn ${state.orgFilter === "org:" + g.org ? "on" : ""}" data-org="org:${esc(g.org)}" title="Show all of ${esc(g.org)}">${g.base ? `<span class="sw" style="background:${g.base.color};border-color:${g.base.color}"></span>` : ""}${esc(g.org)}</button>${g.tags.map((t) => chip(t, t.tag)).join("")}</span>`).join("")
+    }</div></li>`).join("");
   }
   const orgDim = (id) => {
     const f = state.orgFilter, oid = state.seats[id]?.org_id;
-    if (f.startsWith?.("grp:")) return state.orgById[oid]?.group !== f.slice(4);   // a whole top level
+    if (f.startsWith?.("org:")) return (state.orgById[oid]?.org || "").toLowerCase() !== f.slice(4).toLowerCase();   // a whole organization, all its tags
     if (f === "__mine") { const a = access(showAccessFor(), id); return !a || a.k === "locked"; }   // "My spaces": only what they can book
     return !!f && (f === "__none" ? !!oid : oid !== f);
   };
@@ -1783,39 +1788,50 @@
   function renderOrgs() {
     if (!$("orgName").value) $("orgColor").value = nextOrgColor();
     const tb = $("orgTbl").querySelector("tbody");
-    tb.innerHTML = state.orgs.length ? state.orgs.map((o) => `
-      <tr data-org="${o.id}">
-        <td><input data-of="name" value="${esc(o.name)}" maxlength="40"></td>
-        <td><input data-of="group" value="${esc(o.group || "")}" maxlength="20" placeholder="None" list="orgGroupList" class="grp-in"></td>
+    const offices = [...new Set(state.orgs.map((o) => o.office).filter(Boolean))].sort();
+    $("orgOfficeList").innerHTML = offices.map((x) => `<option value="${esc(x)}">`).join("");
+    $("orgOrgList").innerHTML = [...new Set(state.orgs.map((o) => o.org))].sort().map((x) => `<option value="${esc(x)}">`).join("");
+    const row = (o, isTag) => `
+      <tr data-org="${o.id}" class="${isTag ? "org-tag-row" : "org-main-row"}">
+        <td>${isTag ? `<span class="tag-indent">↳</span><input data-of="tag" value="${esc(o.tag)}" maxlength="30" aria-label="Tag">`
+                    : `<input data-of="org" value="${esc(o.org)}" maxlength="30" aria-label="Organization">`}</td>
+        <td>${isTag ? `<span class="muted-sm">${esc(o.office || "—")}</span>` : `<input data-of="office" value="${esc(o.office)}" maxlength="40" placeholder="None" list="orgOfficeList" aria-label="Office symbol">`}</td>
         <td><span class="color-field"><input type="color" data-of="color" value="${o.color}"></span></td>
         <td><div class="org-spaces">${orgSpaceChips(o.id)}<button class="sm-btn" data-ospaces type="button">${o.spaces ? "Change" : "Choose spaces"}</button></div></td>
         <td><div class="org-spaces">${(o.managers || []).length ? `<span class="sp-chips">${o.managers.map((m) => `<span class="mgr-chip" title="${esc(m.name)}">${esc(m.username)}</span>`).join("")}</span>` : `<span class="muted-sm">None</span>`}<button class="sm-btn" data-omgr type="button">${(o.managers || []).length ? "Change" : "Choose"}</button></div></td>
         <td><div class="row-actions"><button class="sm-btn" data-oundo hidden title="Put this row back the way it was">Undo</button><button class="sm-btn save" data-osave disabled>Save</button><button class="sm-btn danger" data-odel>Delete</button></div></td>
-      </tr>`).join("")
+      </tr>`;
+    const tree = orgTree();
+    tb.innerHTML = state.orgs.length ? tree.map((off) => `<tr class="org-office-row-h"><td colspan="6">${off.office ? esc(off.office) : "No office symbol"}</td></tr>`
+        + off.orgs.map((g) => (g.base ? row(g.base, false) : `<tr class="org-main-row"><td colspan="6"><b>${esc(g.org)}</b></td></tr>`) + g.tags.map((t) => row(t, true)).join("")).join("")).join("")
       : `<tr class="empty"><td colspan="6">No organizations yet. Add one above.</td></tr>`;
-    $("orgGroupList").innerHTML = [...new Set(state.orgs.map((o) => o.group).filter(Boolean))].map((g) => `<option value="${esc(g)}">`).join("");
     tb.querySelectorAll("tr[data-org]").forEach((tr) => {
       const id = tr.dataset.org, btn = tr.querySelector("[data-osave]");
       const undo = tr.querySelector("[data-oundo]");
+      const val = (k) => tr.querySelector(`[data-of="${k}"]`)?.value;
       tr.querySelectorAll("[data-of]").forEach((i) => i.addEventListener("input", () => { btn.disabled = false; undo.hidden = false; tr.classList.add("dirty"); }));
-      tr.querySelector('[data-of="name"]').addEventListener("keydown", (e) => { if (e.key === "Enter" && !btn.disabled) btn.click(); });
+      tr.querySelectorAll("input:not([type=color])").forEach((i) => i.addEventListener("keydown", (e) => { if (e.key === "Enter" && !btn.disabled) btn.click(); }));
       undo.addEventListener("click", () => {
         const o = state.orgById[id];
-        tr.querySelector('[data-of="name"]').value = o.name; tr.querySelector('[data-of="color"]').value = o.color; tr.querySelector('[data-of="group"]').value = o.group || "";
+        for (const k of ["org", "tag", "office", "color"]) { const i = tr.querySelector(`[data-of="${k}"]`); if (i) i.value = o[k] || ""; }
         btn.disabled = true; undo.hidden = true; tr.classList.remove("dirty");
       });
       btn.addEventListener("click", async () => {
+        const o = state.orgById[id];
+        const body = o.tag ? { office: o.office, org: o.org, tag: val("tag"), color: val("color") }
+                           : { office: val("office"), org: val("org"), tag: "", color: val("color") };
         try {
-          await api(`/api/admin/orgs/${id}`, { method: "PUT", body: JSON.stringify({ name: tr.querySelector('[data-of="name"]').value, color: tr.querySelector('[data-of="color"]').value, group: tr.querySelector('[data-of="group"]').value }) });
-          toast("Organization saved"); await reloadConfig(); renderOrgs(); refresh();
+          await api(`/api/admin/orgs/${id}`, { method: "PUT", body: JSON.stringify(body) });
+          toast("Saved"); await reloadConfig(); renderOrgs(); refresh();
         } catch (e) { toast(e.message, false); }
       });
       tr.querySelector("[data-ospaces]").addEventListener("click", () => chooseOrgSpaces(id));
       tr.querySelector("[data-omgr]").addEventListener("click", () => chooseOrgManagers(id));
       tr.querySelector("[data-odel]").addEventListener("click", async () => {
-        const o = state.orgById[id];
-        if (!(await confirmBox(`Delete ${o.name}?`, o.spaces ? `Its ${o.spaces} space(s) will no longer belong to any organization. Existing reservations are kept.` : "This organization has no spaces.", "Delete organization", "Keep it"))) return;
-        try { await api(`/api/admin/orgs/${id}`, { method: "DELETE" }); toast(`${o.name} deleted`); await reloadConfig(); renderOrgs(); refresh(); }
+        const o = state.orgById[id], tags = o.tag ? [] : state.orgs.filter((t) => t.tag && t.org.toLowerCase() === o.org.toLowerCase());
+        if (!(await confirmBox(`Delete ${o.label}?`, (o.spaces ? `Its ${o.spaces} space(s) will no longer belong to any organization. ` : "")
+          + (tags.length ? `Its ${tags.length} tag(s) stay and can be deleted separately. ` : "") + "Existing reservations are kept.", "Delete", "Keep it"))) return;
+        try { await api(`/api/admin/orgs/${id}`, { method: "DELETE" }); toast(`${o.label} deleted`); await reloadConfig(); renderOrgs(); refresh(); }
         catch (e) { toast(e.message, false); }
       });
     });
@@ -1823,11 +1839,10 @@
   async function addOrg(e) {
     e.preventDefault();
     try {
-      // no top level typed: the server takes it from a name like "NO-Tools"
-      const g = $("orgGroup").value.trim();
-      await api("/api/admin/orgs", { method: "POST", body: JSON.stringify({ name: $("orgName").value, color: $("orgColor").value, ...(g ? { group: g } : {}) }) });
-      toast(`${$("orgName").value.trim()} added`);
-      $("orgName").value = ""; $("orgGroup").value = ""; $("orgColor").value = nextOrgColor();
+      const org = $("orgName").value.trim(), tag = $("orgTag").value.trim();
+      await api("/api/admin/orgs", { method: "POST", body: JSON.stringify({ office: $("orgOffice").value, org, tag, color: $("orgColor").value }) });
+      toast(`${tag ? `${org} · ${tag}` : org} added`);
+      $("orgName").value = ""; $("orgTag").value = ""; $("orgColor").value = nextOrgColor();
       await reloadConfig(); renderOrgs();
     } catch (err) { toast(err.message, false); }
   }
@@ -2255,13 +2270,14 @@
 
     state.orgs = cfg.organizations || []; state.orgById = Object.fromEntries(state.orgs.map((o) => [o.id, o]));
     if (state.orgFilter && !["__none", "__mine"].includes(state.orgFilter) && !state.orgById[state.orgFilter]
-        && !(state.orgFilter.startsWith("grp:") && state.orgs.some((o) => "grp:" + o.group === state.orgFilter))) state.orgFilter = "";
+        && !(state.orgFilter.startsWith("org:") && state.orgs.some((o) => "org:" + o.org === state.orgFilter))) state.orgFilter = "";
     // booking-form organization list (keep the current choice)
     // toolbar filter + legend
     $("orgFilterGroup").hidden = !state.orgs.length;
     $("orgFilter").innerHTML = `<option value="">All organizations</option><option value="__mine">★ My spaces (can book)</option>`
-      + orgGroups().map(([g, list]) => g ? `<option value="grp:${esc(g)}">All of ${esc(g)}</option>` + list.map((o) => `<option value="${o.id}">\u00a0\u00a0${esc(o.name)}</option>`).join("")
-                                            : list.map((o) => `<option value="${o.id}">${esc(o.name)}</option>`).join("")).join("")
+      + orgTree().flatMap((off) => off.orgs).map((g) => !g.tags.length ? (g.base ? `<option value="${g.base.id}">${esc(g.org)}</option>` : "")
+          : `<option value="org:${esc(g.org)}">All of ${esc(g.org)}</option>` + (g.base ? `<option value="${g.base.id}">\u00a0\u00a0${esc(g.org)} (no tag)</option>` : "")
+            + g.tags.map((t) => `<option value="${t.id}">\u00a0\u00a0${esc(g.org)} · ${esc(t.tag)}</option>`).join("")).join("")
       + `<option value="__none">No organization</option>`;
     $("orgFilter").value = state.orgFilter;
     $("orgLegend").innerHTML = $("rosterOrgLegend").innerHTML = orgLegendHtml();

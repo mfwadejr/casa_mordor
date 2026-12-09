@@ -190,6 +190,11 @@ def init_db():
                 m = re.match(r"^([A-Za-z]{2,5})[-–](.+)$", o["name"])
                 if m:
                     conn.execute("UPDATE organizations SET grp=? WHERE id=?", (m.group(1).upper(), o["id"]))
+        ocols = {r["name"] for r in conn.execute("PRAGMA table_info(organizations)")}
+        for col in ("office", "org", "tag"):   # office symbol (DT/EI/NT) › organization (NO) › tag (Tools)
+            if col not in ocols:
+                conn.execute(f"ALTER TABLE organizations ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
+        split_organizations(conn)
         rcols = {r["name"] for r in conn.execute("PRAGMA table_info(reservations)")}
         if "link_id" not in rcols:   # the two halves of an overnight booking share a link_id
             conn.execute("ALTER TABLE reservations ADD COLUMN link_id TEXT")
@@ -744,6 +749,58 @@ def check_username(u):
     return u
 
 
+def leaf_name(org, tag):
+    """The stored name of an organization row: "NPA", or "NO-Tools" for a tag."""
+    return f"{org}-{tag}" if tag else org
+
+
+def rename_org_row(conn, oid, old, new):
+    """Rename an organization row and keep people's organization and future bookings' label in step."""
+    if not old or old == new:
+        return
+    conn.execute("UPDATE organizations SET name=? WHERE id=?", (new, oid))
+    conn.execute("UPDATE users SET org=? WHERE org=? COLLATE NOCASE", (new, old))
+    conn.execute("UPDATE reservations SET department=? WHERE department=? COLLATE NOCASE AND day>=?",
+                 (new, old, today_local().isoformat()))
+
+
+def split_organizations(conn):
+    """One time: split today's organization names into office symbol › organization › tag.
+    "NO-Tools", "NO-DDI"… (a prefix several share) become organization NO with tags Tools, DDI…;
+    "NT-NPA" (NT is part of the office symbol) becomes organization NPA; NO and NPA sit under DT/EI/NT.
+    Anything else becomes an organization of its own, with no tag and no office symbol yet."""
+    if conn.execute("SELECT 1 FROM settings WHERE key='org_levels_v1'").fetchone():
+        return
+    rows = conn.execute("SELECT * FROM organizations ORDER BY sort").fetchall()
+    pref = {}
+    for r in rows:
+        m = re.match(r"^([A-Za-z]{2,5})[-–](.+)$", r["name"])
+        if m:
+            pref.setdefault(m.group(1).upper(), []).append(r["id"])
+    known_office = {"NO": "DT/EI/NT", "NPA": "DT/EI/NT"}
+    for r in rows:
+        m = re.match(r"^([A-Za-z]{2,5})[-–](.+)$", r["name"])
+        if m and len(pref[m.group(1).upper()]) > 1:          # NO-Tools: organization NO, tag Tools
+            org, tag = m.group(1).upper(), m.group(2).strip()
+        elif m:                                              # NT-NPA: organization NPA (NT is part of the office symbol)
+            org, tag = m.group(2).strip(), ""
+        else:
+            org, tag = r["name"], ""
+        office = known_office.get(org.upper(), "DT/EI/" + m.group(1).upper() if m and not tag and m.group(1).upper() == "NT" else "")
+        conn.execute("UPDATE organizations SET office=?, org=?, tag=? WHERE id=?", (office, org, tag, r["id"]))
+        if r["name"] != leaf_name(org, tag) and not conn.execute(
+                "SELECT 1 FROM organizations WHERE name=? COLLATE NOCASE AND id<>?", (leaf_name(org, tag), r["id"])).fetchone():
+            rename_org_row(conn, r["id"], r["name"], leaf_name(org, tag))
+    # an organization with tags also exists on its own ("NO"), so a person or space can be NO without a tag
+    n = conn.execute("SELECT COALESCE(MAX(sort),0) FROM organizations").fetchone()[0]
+    for r in conn.execute("SELECT org, MIN(office) office FROM organizations WHERE tag<>'' GROUP BY org COLLATE NOCASE").fetchall():
+        if not conn.execute("SELECT 1 FROM organizations WHERE (org=? COLLATE NOCASE AND tag='') OR name=? COLLATE NOCASE", (r["org"], r["org"])).fetchone():
+            n += 1
+            conn.execute("INSERT INTO organizations (id, name, color, sort, office, org, tag) VALUES (?,?,?,?,?,?,?)",
+                         (uuid.uuid4().hex[:12], r["org"], "#475569", n, r["office"], r["org"], ""))
+    conn.execute("INSERT OR REPLACE INTO settings VALUES ('org_levels_v1', '1')")
+
+
 def org_short(name, grp):
     """The name without its top level ("NO-DDI" in NO -> "DDI"), for legends grouped by top level."""
     if grp and re.match(rf"^{re.escape(grp)}\s*[-–]\s*", name, re.I):
@@ -754,9 +811,11 @@ def org_short(name, grp):
 def org_list(conn, with_managers=False):
     rows = conn.execute(
         "SELECT o.*, (SELECT COUNT(*) FROM seats s WHERE s.org_id=o.id) AS spaces "
-        "FROM organizations o ORDER BY o.sort, o.name COLLATE NOCASE").fetchall()
-    out = [{"id": r["id"], "name": r["name"], "color": r["color"], "spaces": r["spaces"], "group": r["grp"] or "",
-            "short": org_short(r["name"], r["grp"])} for r in rows]
+        "FROM organizations o ORDER BY o.office='' , o.office COLLATE NOCASE, COALESCE(NULLIF(o.org,''), o.name) COLLATE NOCASE, "
+        "o.tag<>'', o.tag COLLATE NOCASE").fetchall()
+    out = [{"id": r["id"], "name": r["name"], "color": r["color"], "spaces": r["spaces"],
+            "office": r["office"] or "", "org": r["org"] or r["name"], "tag": r["tag"] or "",
+            "label": f"{r['org'] or r['name']} · {r['tag']}" if r["tag"] else (r["org"] or r["name"])} for r in rows]
     if with_managers:
         users = conn.execute("SELECT id, username, first_name, last_name, manages_orgs FROM users "
                              "WHERE disabled=0 AND manages_orgs<>'[]'").fetchall()
@@ -1499,9 +1558,14 @@ class Handler(SimpleHTTPRequestHandler):
 
     # ----- organizations -----
     def admin_save_org(self, oid, p):
-        name = str(p.get("name", "")).strip()[:40]
+        clean = lambda k, n: re.sub(r"\s+", " ", str(p.get(k, "")).strip())[:n]
+        office, org, tag = clean("office", 40), clean("org", 30), clean("tag", 30)
+        if org and ("-" in org or "–" in org):
+            raise ApiError(400, "An organization code can't contain a dash.")
+        name = leaf_name(org, tag) if org else str(p.get("name", "")).strip()[:40]
         color = str(p.get("color", "#3f72c0")).strip()
-        grp = re.sub(r"\s+", " ", str(p.get("group", "")).strip())[:20]
+        if tag and not org:
+            raise ApiError(400, "Choose the organization this tag belongs to.")
         if not name:
             raise ApiError(400, "Enter an organization name.")
         if not HEX_RE.match(color):
@@ -1510,23 +1574,33 @@ class Handler(SimpleHTTPRequestHandler):
             clash = conn.execute("SELECT name FROM organizations WHERE name=? COLLATE NOCASE AND id<>?",
                                  (name, oid or "")).fetchone()
             if clash:
-                raise ApiError(409, f"An organization named {clash['name']} already exists.")
+                raise ApiError(409, f"{clash['name']} already exists.")
+            org = org or name
             if oid:
-                old = conn.execute("SELECT name FROM organizations WHERE id=?", (oid,)).fetchone()
+                old = conn.execute("SELECT * FROM organizations WHERE id=?", (oid,)).fetchone()
                 if not old:
                     raise ApiError(404, "Organization not found.")
-                conn.execute("UPDATE organizations SET name=?, color=?" + (", grp=?" if "group" in p else "") + " WHERE id=?",
-                             (name, color, grp, oid) if "group" in p else (name, color, oid))
-                # keep future bookings' organization label in step with a rename
-                conn.execute("UPDATE reservations SET department=? WHERE department=? COLLATE NOCASE AND day>=?",
-                             (name, old["name"], today_local().isoformat()))
+                conn.execute("UPDATE organizations SET color=?, office=?, org=?, tag=? WHERE id=?", (color, office, org, tag, oid))
+                rename_org_row(conn, oid, old["name"], name)
+                # renaming an organization or moving it to another office symbol carries its tags along
+                old_org = old["org"] or old["name"]
+                if not old["tag"] and not tag and (old_org != org or (old["office"] or "") != office):
+                    for t in conn.execute("SELECT * FROM organizations WHERE org=? COLLATE NOCASE AND tag<>'' AND id<>?", (old_org, oid)).fetchall():
+                        conn.execute("UPDATE organizations SET org=?, office=? WHERE id=?", (org, office, t["id"]))
+                        rename_org_row(conn, t["id"], t["name"], leaf_name(org, t["tag"]))
             else:
                 oid = uuid.uuid4().hex[:12]
                 n = conn.execute("SELECT COALESCE(MAX(sort),0)+1 FROM organizations").fetchone()[0]
-                if "group" not in p:   # a new "NO-Tools" goes under NO unless a top level is given
-                    m = re.match(r"^([A-Za-z]{2,5})[-–](.+)$", name)
-                    grp = m.group(1).upper() if m else ""
-                conn.execute("INSERT INTO organizations (id, name, color, sort, grp) VALUES (?,?,?,?,?)", (oid, name, color, n, grp))
+                if tag:   # a tag sits under its organization: same office symbol, and the organization itself exists too
+                    base = conn.execute("SELECT * FROM organizations WHERE org=? COLLATE NOCASE ORDER BY tag<>'' LIMIT 1", (org,)).fetchone()
+                    if base:
+                        office, org = office or base["office"], base["org"] or org
+                        name = leaf_name(org, tag)
+                    elif not conn.execute("SELECT 1 FROM organizations WHERE name=? COLLATE NOCASE", (org,)).fetchone():
+                        conn.execute("INSERT INTO organizations (id, name, color, sort, office, org, tag) VALUES (?,?,?,?,?,?,?)",
+                                     (uuid.uuid4().hex[:12], org, "#475569", n, office, org, ""))
+                conn.execute("INSERT INTO organizations (id, name, color, sort, office, org, tag) VALUES (?,?,?,?,?,?,?)",
+                             (oid, name, color, n + 1, office, org, tag))
             orgs = org_list(conn)
         self.send_json(200, {"id": oid, "organizations": orgs})
 
