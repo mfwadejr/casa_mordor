@@ -1561,6 +1561,7 @@
       const syncAssign = () => {
         const assigned = sel.value === "assigned";
         if (!assigned) pick.value = "";   // shared / out of service: nobody assigned
+        else if (!pick.value) pick.value = "__tbd";   // assigned, person not chosen yet
         const other = assigned && pick.value === "__other";
         group.hidden = !other;
         const box = pick.closest(".csel") || pick; box.hidden = other;
@@ -1572,11 +1573,12 @@
       sel.addEventListener("change", () => {
         sel.className = "st-sel " + sel.value;
         syncAssign();
-        if (sel.value === "assigned" && !pick.value) pick._cselBtn?.click();   // open the user list
+
       });
       pick.addEventListener("change", () => {
         mark();
         if (pick.value && sel.value !== "assigned") { sel.value = "assigned"; sel.className = "st-sel assigned"; }
+        else if (!pick.value && sel.value === "assigned") { sel.value = "shared"; sel.className = "st-sel shared"; }   // "Not assigned"
         syncAssign();
         if (pick.value === "__other") at.focus();
       });
@@ -1588,10 +1590,11 @@
 
   // "Assigned to": pick a user account, or "Other" to type a name for someone without one
   function assignPicker(s) {
-    const cur = s.assigned_user_id || (s.status === "assigned" && s.assigned_to ? "__other" : "");
+    const cur = s.assigned_user_id || (s.status === "assigned" ? (s.assigned_to ? "__other" : "__tbd") : "");
     const users = state.users.filter((u) => !u.disabled || u.id === s.assigned_user_id)
       .slice().sort((a, b) => a.name.localeCompare(b.name));
-    const opts = [`<option value="">${s.status === "assigned" ? "— Not named yet —" : "— Not assigned —"}</option>`]
+    // "Not named yet": assigned, but the person isn't known yet
+    const opts = [`<option value="">— Not assigned —</option>`, `<option value="__tbd" ${cur === "__tbd" ? "selected" : ""}>Not named yet</option>`]
       .concat(users.map((u) => `<option value="${u.id}" ${u.id === cur ? "selected" : ""}>${esc(u.name)} (${esc(u.username)})</option>`))
       .concat(`<option value="__other" ${cur === "__other" ? "selected" : ""}>Other (no account)…</option>`);
     // "Other" swaps the dropdown for a text box in the same spot, so the row stays one line
@@ -1640,7 +1643,7 @@
     const body = { cancel_conflicts: cancel };
     tr.querySelectorAll("[data-f]").forEach((i) => (body[i.dataset.f] = i.value));
     const pick = tr.querySelector("[data-assign]").value;
-    body.assigned_user_id = pick && pick !== "__other" ? pick : "";
+    body.assigned_user_id = pick && pick !== "__other" && pick !== "__tbd" ? pick : "";
     if (pick !== "__other") body.assigned_to = "";   // a user account's name is filled in by the server
     try {
       const res = await api(`/api/admin/seats/${id}`, { method: "PUT", body: JSON.stringify(body) });
