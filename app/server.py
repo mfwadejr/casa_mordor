@@ -183,6 +183,13 @@ def init_db():
             conn.execute("ALTER TABLE seats ADD COLUMN org_id TEXT")
         if "assigned_user_id" not in cols:
             conn.execute("ALTER TABLE seats ADD COLUMN assigned_user_id TEXT")
+        if "grp" not in {r["name"] for r in conn.execute("PRAGMA table_info(organizations)")}:
+            # top level an organization belongs to (NO, NT…); optional. Filled in from names like "NO-DDI".
+            conn.execute("ALTER TABLE organizations ADD COLUMN grp TEXT NOT NULL DEFAULT ''")
+            for o in conn.execute("SELECT id, name FROM organizations").fetchall():
+                m = re.match(r"^([A-Za-z]{2,5})[-–](.+)$", o["name"])
+                if m:
+                    conn.execute("UPDATE organizations SET grp=? WHERE id=?", (m.group(1).upper(), o["id"]))
         rcols = {r["name"] for r in conn.execute("PRAGMA table_info(reservations)")}
         if "link_id" not in rcols:   # the two halves of an overnight booking share a link_id
             conn.execute("ALTER TABLE reservations ADD COLUMN link_id TEXT")
@@ -737,11 +744,19 @@ def check_username(u):
     return u
 
 
+def org_short(name, grp):
+    """The name without its top level ("NO-DDI" in NO -> "DDI"), for legends grouped by top level."""
+    if grp and re.match(rf"^{re.escape(grp)}\s*[-–]\s*", name, re.I):
+        return re.sub(rf"^{re.escape(grp)}\s*[-–]\s*", "", name, flags=re.I) or name
+    return name
+
+
 def org_list(conn, with_managers=False):
     rows = conn.execute(
         "SELECT o.*, (SELECT COUNT(*) FROM seats s WHERE s.org_id=o.id) AS spaces "
         "FROM organizations o ORDER BY o.sort, o.name COLLATE NOCASE").fetchall()
-    out = [{"id": r["id"], "name": r["name"], "color": r["color"], "spaces": r["spaces"]} for r in rows]
+    out = [{"id": r["id"], "name": r["name"], "color": r["color"], "spaces": r["spaces"], "group": r["grp"] or "",
+            "short": org_short(r["name"], r["grp"])} for r in rows]
     if with_managers:
         users = conn.execute("SELECT id, username, first_name, last_name, manages_orgs FROM users "
                              "WHERE disabled=0 AND manages_orgs<>'[]'").fetchall()
@@ -1486,6 +1501,7 @@ class Handler(SimpleHTTPRequestHandler):
     def admin_save_org(self, oid, p):
         name = str(p.get("name", "")).strip()[:40]
         color = str(p.get("color", "#3f72c0")).strip()
+        grp = re.sub(r"\s+", " ", str(p.get("group", "")).strip())[:20]
         if not name:
             raise ApiError(400, "Enter an organization name.")
         if not HEX_RE.match(color):
@@ -1499,14 +1515,18 @@ class Handler(SimpleHTTPRequestHandler):
                 old = conn.execute("SELECT name FROM organizations WHERE id=?", (oid,)).fetchone()
                 if not old:
                     raise ApiError(404, "Organization not found.")
-                conn.execute("UPDATE organizations SET name=?, color=? WHERE id=?", (name, color, oid))
+                conn.execute("UPDATE organizations SET name=?, color=?" + (", grp=?" if "group" in p else "") + " WHERE id=?",
+                             (name, color, grp, oid) if "group" in p else (name, color, oid))
                 # keep future bookings' organization label in step with a rename
                 conn.execute("UPDATE reservations SET department=? WHERE department=? COLLATE NOCASE AND day>=?",
                              (name, old["name"], today_local().isoformat()))
             else:
                 oid = uuid.uuid4().hex[:12]
                 n = conn.execute("SELECT COALESCE(MAX(sort),0)+1 FROM organizations").fetchone()[0]
-                conn.execute("INSERT INTO organizations VALUES (?,?,?,?)", (oid, name, color, n))
+                if "group" not in p:   # a new "NO-Tools" goes under NO unless a top level is given
+                    m = re.match(r"^([A-Za-z]{2,5})[-–](.+)$", name)
+                    grp = m.group(1).upper() if m else ""
+                conn.execute("INSERT INTO organizations (id, name, color, sort, grp) VALUES (?,?,?,?,?)", (oid, name, color, n, grp))
             orgs = org_list(conn)
         self.send_json(200, {"id": oid, "organizations": orgs})
 

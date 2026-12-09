@@ -893,3 +893,13 @@ body.in-rooms #floorGroup, body.in-rooms #windowGroup, body.in-rooms #orgFilterG
 #edSide label.check { flex-direction: row; align-items: center; gap: 8px; font-weight: 600; } #edSide label.check input { width: auto; margin: 0; }
 .seat .room-chair { fill: #fff; stroke: #c3cad5; stroke-width: 1.5; pointer-events: none; }
 .seat.na .room-chair, .seat.oos .room-chair { opacity: .6; }
+
+/* organization dot beside the cube number; legend grouped by top level */
+.seat .org-dot { stroke: #fff; stroke-width: 1.5; pointer-events: none; }
+svg[data-wide="1"] .seat .org-dot { r: 7.5; }
+.org-grp { display: flex; align-items: center; }
+.org-grp:not(:first-child) { margin-left: 10px; padding-left: 12px; border-left: 1px solid var(--line); }
+.org-grp-btn { font: inherit; font-size: 11px; font-weight: 800; letter-spacing: .08em; color: var(--ink-2); background: none; border: 1px solid transparent; border-radius: 6px; padding: 3px 7px; cursor: pointer; }
+.org-grp-btn:hover { background: var(--bg); }
+.org-grp-btn.on { background: var(--navy); color: #fff; }
+.grp-in { width: 90px; }

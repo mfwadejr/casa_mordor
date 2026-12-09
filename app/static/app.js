@@ -328,11 +328,12 @@
     for (const ry of ret === "both" ? [y + 12, y + h - 28] : [ret === "bottom" ? y + h - 28 : y + 12])
       el("rect", { class: "desk", x: rx, y: ry, width: rl, height: 16, rx: 2 }, g);
     el("rect", { class: "desk", x: left ? x + 15 : x + w - 19, y: y + h / 2 - 18, width: 4, height: 36, rx: 1 }, g);   // monitor
-    const ccx = left ? x + 44 : x + w - 44, ccy = ret === "bottom" ? y + h - 48 : y + 48;
+    const ccx = left ? x + 44 : x + w - 44, ccy = ret === "bottom" ? y + 40 : y + 48;
     el("rect", { class: "chair", x: ccx - 10, y: ccy - 11, width: 20, height: 22, rx: 6 }, g);
     el("rect", { class: "chair", x: left ? ccx + 10 : ccx - 15, y: ccy - 13, width: 5, height: 26, rx: 2.5 }, g);
     const cx = x + w / 2 + (left ? 8 : -8);
-    seatLabels(g, s, cx, ret === "bottom" ? y + 30 : y + h - 12, ret === "bottom" ? y + 26 : y + h - 36);
+    // the number is always at the bottom; above the return when the return runs along the bottom
+    seatLabels(g, s, cx, ret === "bottom" || ret === "both" ? y + h - 34 : y + h - 12, y + h - 36);
   }
   // a reservable meeting room: the whole room is the space; name in the middle, "Conference room" under it
   function drawRoomSpace(g, s) {
@@ -362,10 +363,8 @@
     el("circle", { r: 8.5 }, mk);
     el("text", { "text-anchor": "middle", y: 3.8 }, mk);
     el("text", { class: "stype", x: cx, y: ty + (s.kind === "room" ? 19 : 13), "text-anchor": "middle" }, g);
-    // organization badge (pill) under the label
-    const b = el("g", { class: "org-badge", style: "display:none" }, g);
-    el("rect", { y: tyB + 19, height: 15, rx: 7.5 }, b);
-    el("text", { x: cx, y: tyB + 30, "text-anchor": "middle" }, b);
+    // organization: a coloured dot just left of the number (the legend chips say which colour is which)
+    el("circle", { class: "org-dot", r: 6, cy: ty - 6, style: "display:none" }, g);
   }
   // chair facing the desk: backrest away from the work surface
   function chair(g, cx, cy, facingDown = false) {
@@ -413,23 +412,20 @@
 
   // show/hide the organization badge and shift the labels to make room
   function paintOrg(g, seat) {
-    const badge = g.querySelector(".org-badge");
-    if (!badge) return;
-    const org = state.orgById[seat?.org_id];
-    const ty = +(org ? g.dataset.tyb : g.dataset.ty);
-    g.querySelector(".sid").setAttribute("y", ty);
-    g.querySelector(".stype").setAttribute("y", ty + (g.dataset.kind === "room" ? 19 : 13));
-    g.querySelector(".acc-mark")?.setAttribute("transform", `translate(${+g.dataset.cx + 25} ${ty - 5})`);
-    badge.style.display = org ? "" : "none";
+    const dot = g.querySelector(".org-dot");
+    if (!dot) return;
+    const org = state.orgById[seat?.org_id], cx = +g.dataset.cx, ty = +g.dataset.ty, sid = g.querySelector(".sid");
+    // the number never moves; with an organization it shifts right a little to make room for the dot
+    let half = 0;
+    try { half = sid.getComputedTextLength() / 2; } catch { half = (sid.textContent || "").length * 5.5; }
+    if (!half) half = (sid.textContent || "").length * 5.5;
+    sid.setAttribute("x", org ? cx + 8 : cx);
+    g.querySelector(".acc-mark")?.setAttribute("transform", `translate(${cx + (org ? 8 : 0) + half + 13} ${ty - 5})`);
+    dot.style.display = org ? "" : "none";
     if (!org) return;
-    const maxw = +g.dataset.maxw, maxChars = Math.floor((maxw - 16) / 6.2);
-    const label = org.name.length > maxChars ? org.name.slice(0, maxChars - 1) + "…" : org.name;
-    const bw = Math.min(maxw, Math.round(label.length * 6.2 + 18));
-    const rect = badge.querySelector("rect"), txt = badge.querySelector("text");
-    rect.setAttribute("x", +g.dataset.cx - bw / 2); rect.setAttribute("width", bw);
-    rect.style.fill = org.color;
-    txt.textContent = label;
-    txt.style.fill = readableOn(org.color);
+    dot.setAttribute("cx", cx + 8 - half - 11);
+    dot.style.fill = org.color;
+    g.dataset.org = org.name;
   }
   // white text on dark colours, dark text on light ones (e.g. yellow)
   function readableOn(hex) {
@@ -671,8 +667,25 @@
     return segs.reduce((n, [a, b]) => n + (b - a), 0) >= we - ws ? "booked" : "partial";
   }
   // organization filter (toolbar or legend): rows of other organizations are faded
+  // organizations grouped under their top level, in order; ungrouped ones stand alone ([ "", [org] ])
+  function orgGroups() {
+    const out = [], at = new Map();
+    for (const o of state.orgs) {
+      if (!o.group) { out.push(["", [o]]); continue; }
+      if (!at.has(o.group)) { at.set(o.group, out.length); out.push([o.group, []]); }
+      out[at.get(o.group)][1].push(o);
+    }
+    return out;
+  }
+  function orgLegendHtml() {
+    const chip = (o, label) => `<li><button type="button" class="org-chip ${state.orgFilter === o.id ? "on" : ""}" data-org="${o.id}" title="${esc(o.name)}"><span class="sw" style="background:${o.color};border-color:${o.color}"></span>${esc(label)}</button></li>`;
+    return orgGroups().map(([g, list]) => g
+      ? `<li class="org-grp"><button type="button" class="org-grp-btn ${state.orgFilter === "grp:" + g ? "on" : ""}" data-org="grp:${esc(g)}" title="Show all of ${esc(g)}">${esc(g)}</button></li>${list.map((o) => chip(o, o.short || o.name)).join("")}`
+      : chip(list[0], list[0].name)).join("");
+  }
   const orgDim = (id) => {
     const f = state.orgFilter, oid = state.seats[id]?.org_id;
+    if (f.startsWith?.("grp:")) return state.orgById[oid]?.group !== f.slice(4);   // a whole top level
     if (f === "__mine") { const a = access(showAccessFor(), id); return !a || a.k === "locked"; }   // "My spaces": only what they can book
     return !!f && (f === "__none" ? !!oid : oid !== f);
   };
@@ -1773,12 +1786,14 @@
     tb.innerHTML = state.orgs.length ? state.orgs.map((o) => `
       <tr data-org="${o.id}">
         <td><input data-of="name" value="${esc(o.name)}" maxlength="40"></td>
+        <td><input data-of="group" value="${esc(o.group || "")}" maxlength="20" placeholder="None" list="orgGroupList" class="grp-in"></td>
         <td><span class="color-field"><input type="color" data-of="color" value="${o.color}"></span></td>
         <td><div class="org-spaces">${orgSpaceChips(o.id)}<button class="sm-btn" data-ospaces type="button">${o.spaces ? "Change" : "Choose spaces"}</button></div></td>
         <td><div class="org-spaces">${(o.managers || []).length ? `<span class="sp-chips">${o.managers.map((m) => `<span class="mgr-chip" title="${esc(m.name)}">${esc(m.username)}</span>`).join("")}</span>` : `<span class="muted-sm">None</span>`}<button class="sm-btn" data-omgr type="button">${(o.managers || []).length ? "Change" : "Choose"}</button></div></td>
         <td><div class="row-actions"><button class="sm-btn" data-oundo hidden title="Put this row back the way it was">Undo</button><button class="sm-btn save" data-osave disabled>Save</button><button class="sm-btn danger" data-odel>Delete</button></div></td>
       </tr>`).join("")
-      : `<tr class="empty"><td colspan="5">No organizations yet. Add one above.</td></tr>`;
+      : `<tr class="empty"><td colspan="6">No organizations yet. Add one above.</td></tr>`;
+    $("orgGroupList").innerHTML = [...new Set(state.orgs.map((o) => o.group).filter(Boolean))].map((g) => `<option value="${esc(g)}">`).join("");
     tb.querySelectorAll("tr[data-org]").forEach((tr) => {
       const id = tr.dataset.org, btn = tr.querySelector("[data-osave]");
       const undo = tr.querySelector("[data-oundo]");
@@ -1786,12 +1801,12 @@
       tr.querySelector('[data-of="name"]').addEventListener("keydown", (e) => { if (e.key === "Enter" && !btn.disabled) btn.click(); });
       undo.addEventListener("click", () => {
         const o = state.orgById[id];
-        tr.querySelector('[data-of="name"]').value = o.name; tr.querySelector('[data-of="color"]').value = o.color;
+        tr.querySelector('[data-of="name"]').value = o.name; tr.querySelector('[data-of="color"]').value = o.color; tr.querySelector('[data-of="group"]').value = o.group || "";
         btn.disabled = true; undo.hidden = true; tr.classList.remove("dirty");
       });
       btn.addEventListener("click", async () => {
         try {
-          await api(`/api/admin/orgs/${id}`, { method: "PUT", body: JSON.stringify({ name: tr.querySelector('[data-of="name"]').value, color: tr.querySelector('[data-of="color"]').value }) });
+          await api(`/api/admin/orgs/${id}`, { method: "PUT", body: JSON.stringify({ name: tr.querySelector('[data-of="name"]').value, color: tr.querySelector('[data-of="color"]').value, group: tr.querySelector('[data-of="group"]').value }) });
           toast("Organization saved"); await reloadConfig(); renderOrgs(); refresh();
         } catch (e) { toast(e.message, false); }
       });
@@ -1808,9 +1823,11 @@
   async function addOrg(e) {
     e.preventDefault();
     try {
-      await api("/api/admin/orgs", { method: "POST", body: JSON.stringify({ name: $("orgName").value, color: $("orgColor").value }) });
+      // no top level typed: the server takes it from a name like "NO-Tools"
+      const g = $("orgGroup").value.trim();
+      await api("/api/admin/orgs", { method: "POST", body: JSON.stringify({ name: $("orgName").value, color: $("orgColor").value, ...(g ? { group: g } : {}) }) });
       toast(`${$("orgName").value.trim()} added`);
-      $("orgName").value = ""; $("orgColor").value = nextOrgColor();
+      $("orgName").value = ""; $("orgGroup").value = ""; $("orgColor").value = nextOrgColor();
       await reloadConfig(); renderOrgs();
     } catch (err) { toast(err.message, false); }
   }
@@ -2237,13 +2254,17 @@
     }
 
     state.orgs = cfg.organizations || []; state.orgById = Object.fromEntries(state.orgs.map((o) => [o.id, o]));
-    if (state.orgFilter && !["__none", "__mine"].includes(state.orgFilter) && !state.orgById[state.orgFilter]) state.orgFilter = "";
+    if (state.orgFilter && !["__none", "__mine"].includes(state.orgFilter) && !state.orgById[state.orgFilter]
+        && !(state.orgFilter.startsWith("grp:") && state.orgs.some((o) => "grp:" + o.group === state.orgFilter))) state.orgFilter = "";
     // booking-form organization list (keep the current choice)
     // toolbar filter + legend
     $("orgFilterGroup").hidden = !state.orgs.length;
-    $("orgFilter").innerHTML = `<option value="">All organizations</option><option value="__mine">★ My spaces (can book)</option>` + state.orgs.map((o) => `<option value="${o.id}">${esc(o.name)}</option>`).join("") + `<option value="__none">No organization</option>`;
+    $("orgFilter").innerHTML = `<option value="">All organizations</option><option value="__mine">★ My spaces (can book)</option>`
+      + orgGroups().map(([g, list]) => g ? `<option value="grp:${esc(g)}">All of ${esc(g)}</option>` + list.map((o) => `<option value="${o.id}">\u00a0\u00a0${esc(o.name)}</option>`).join("")
+                                            : list.map((o) => `<option value="${o.id}">${esc(o.name)}</option>`).join("")).join("")
+      + `<option value="__none">No organization</option>`;
     $("orgFilter").value = state.orgFilter;
-    $("orgLegend").innerHTML = $("rosterOrgLegend").innerHTML = state.orgs.map((o) => `<li><button type="button" class="org-chip ${state.orgFilter === o.id ? "on" : ""}" data-org="${o.id}"><span class="sw" style="background:${o.color};border-color:${o.color}"></span>${esc(o.name)}</button></li>`).join("");
+    $("orgLegend").innerHTML = $("rosterOrgLegend").innerHTML = orgLegendHtml();
     $("bulkOrg").innerHTML = orgOptions("", "— No organization —");
     renderWhere();
     const open = toMin(cfg.open), close = toMin(cfg.close), slot = cfg.slot_minutes;
@@ -2707,13 +2728,13 @@
     $("bulkStatusApply").addEventListener("click", () => bulkApply({ status: $("bulkStatus").value }));
     const setOrgFilter = (v) => {
       state.orgFilter = v; $("orgFilter").value = v;
-      document.querySelectorAll("#orgLegend .org-chip, #rosterOrgLegend .org-chip").forEach((c) => c.classList.toggle("on", c.dataset.org === v));
+      document.querySelectorAll("#orgLegend [data-org], #rosterOrgLegend [data-org]").forEach((c) => c.classList.toggle("on", c.dataset.org === v));
       renderPlan();
       if (state.view === "roster") renderRoster().catch(() => {});
     };
     $("orgFilter").addEventListener("change", (e) => setOrgFilter(e.target.value));
     for (const lg of ["orgLegend", "rosterOrgLegend"])
-      $(lg).addEventListener("click", (e) => { const c = e.target.closest(".org-chip"); if (c) setOrgFilter(state.orgFilter === c.dataset.org ? "" : c.dataset.org); });
+      $(lg).addEventListener("click", (e) => { const c = e.target.closest("[data-org]"); if (c) setOrgFilter(state.orgFilter === c.dataset.org ? "" : c.dataset.org); });
     $("adminNav").addEventListener("click", async (e) => {
       const b = e.target.closest("button"); if (!b || b.dataset.sec === state.adminSec) return;
       if (await okToLeaveAdmin()) showAdminSec(b.dataset.sec);
