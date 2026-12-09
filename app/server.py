@@ -1442,10 +1442,7 @@ class Handler(SimpleHTTPRequestHandler):
                         status = "assigned"
             note = str(p.get("note", row["note"] or "")).strip()[:200]
             org_id = (p.get("org_id") or None) if "org_id" in p else row["org_id"]
-            # only insist on a person when this change sets or edits the assignment (not for org-only changes)
-            touching = any(k in p for k in ("status", "assigned_to", "assigned_user_id"))
-            if status == "assigned" and not assigned_to and touching:
-                raise ApiError(400, f"Choose who {dn(sid)} is assigned to.")
+            # a space can be assigned before the person is known; the name can be added later
             if status != "shared":  # non-shared spaces can't keep future bookings
                 conflicts += conn.execute(
                     "SELECT COUNT(*) FROM reservations WHERE seat_id=? AND day>=?", (sid, today)).fetchone()[0]

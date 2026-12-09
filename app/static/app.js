@@ -726,7 +726,7 @@
         if (c) { html += `<td class="closed" title="${esc(c)}"></td>`; continue; }
         if (seat.status === "assigned") {
           const nm = seat.assigned_to || "Assigned";
-          html += `<td><div class="mcell assigned" title="Assigned to ${esc(seat.assigned_to || "someone")}"><span class="mlabel fit" data-full="${esc(nm)}" data-init="${esc(seat.assigned_to ? initials(nm) : "")}">${esc(nm)}</span></div></td>`;
+          html += `<td><div class="mcell assigned" title="${seat.assigned_to ? `Assigned to ${esc(seat.assigned_to)}` : "Assigned · person not named yet"}"><span class="mlabel fit" data-full="${esc(nm)}" data-init="${esc(seat.assigned_to ? initials(nm) : "")}">${esc(nm)}</span></div></td>`;
           continue;
         }
         if (seat.status === "out_of_service") {
@@ -1591,7 +1591,7 @@
     const cur = s.assigned_user_id || (s.status === "assigned" && s.assigned_to ? "__other" : "");
     const users = state.users.filter((u) => !u.disabled || u.id === s.assigned_user_id)
       .slice().sort((a, b) => a.name.localeCompare(b.name));
-    const opts = [`<option value="">${s.status === "assigned" ? "— Choose a person —" : "— Not assigned —"}</option>`]
+    const opts = [`<option value="">${s.status === "assigned" ? "— Not named yet —" : "— Not assigned —"}</option>`]
       .concat(users.map((u) => `<option value="${u.id}" ${u.id === cur ? "selected" : ""}>${esc(u.name)} (${esc(u.username)})</option>`))
       .concat(`<option value="__other" ${cur === "__other" ? "selected" : ""}>Other (no account)…</option>`);
     // "Other" swaps the dropdown for a text box in the same spot, so the row stays one line
@@ -1642,7 +1642,6 @@
     const pick = tr.querySelector("[data-assign]").value;
     body.assigned_user_id = pick && pick !== "__other" ? pick : "";
     if (pick !== "__other") body.assigned_to = "";   // a user account's name is filled in by the server
-    if (body.status === "assigned" && !pick) { toast(`Choose who ${dn(id)} is assigned to.`, false); return; }
     try {
       const res = await api(`/api/admin/seats/${id}`, { method: "PUT", body: JSON.stringify(body) });
       toast(`${dn(id)} saved${res.cancelled ? ` · ${res.cancelled} reservation(s) cancelled` : ""}`);
@@ -1925,7 +1924,7 @@
           svg.querySelectorAll(".seat[data-id]").forEach((g) => {   // hover reason in the preview
             let t = g.querySelector("title"); if (!t) { t = document.createElementNS("http://www.w3.org/2000/svg", "title"); g.prepend(t); }
             const seat = state.seats[g.dataset.id];
-            t.textContent = `${dn(g.dataset.id)} · ` + (g.dataset.acc || (seat.status === "assigned" ? `Assigned to ${seat.assigned_to || "someone"}` : "Out of service"));
+            t.textContent = `${dn(g.dataset.id)} · ` + (g.dataset.acc || (seat.status === "assigned" ? (seat.assigned_to ? `Assigned to ${seat.assigned_to}` : "Assigned · person not named yet") : "Out of service"));
           });
           const n = { yours: 0, open: 0, locked: 0 };
           svg.querySelectorAll(".seat.acc-yours, .seat.acc-open, .seat.acc-locked").forEach((g) => n[g.classList.contains("acc-yours") ? "yours" : g.classList.contains("acc-open") ? "open" : "locked"]++);
@@ -2485,7 +2484,7 @@
       const id = g.dataset.id, seat = state.seats[id];
       if (!seat || seat.status === "assigned") tip.innerHTML = seat?.assigned_user_id && seat.assigned_user_id === showAccessFor()?.id
         ? `<b>${dn(id)}</b><br><span class="tip-acc yours">★ Assigned to ${showAccessFor().id === state.user.id ? "you" : esc(seat.assigned_to)}</span>`
-        : `<b>${dn(id)}</b><br>Assigned${seat?.assigned_to ? " to " + esc(seat.assigned_to) : ""} · not bookable`;
+        : `<b>${dn(id)}</b><br>Assigned${seat?.assigned_to ? " to " + esc(seat.assigned_to) : " · person not named yet"} · not bookable`;
       else if (seat.status === "out_of_service") tip.innerHTML = `<b>${dn(id)}</b><br>Out of service${seat.note ? " · " + esc(seat.note) : ""}`;
       else {
         const list = seatBookings(id);
