@@ -1745,9 +1745,13 @@
         document.querySelector(`#spacesTbl tr[data-id="${g.dataset.id}"]`)?.scrollIntoView({ behavior: "smooth", block: "nearest" });
       });
     }
+    const node = state.spNode || "";
+    const inNode = (seat) => node === "__none" ? !unitOf(seat) : inUnit(node, unitOf(seat));
     for (const s of planSpacesFor(mf)) {
       if (!s.id) continue;
       const g = svg.querySelector(`.seat[data-id="${s.id}"]`), seat = state.seats[s.id]; if (!g || !seat) continue;
+      // a level picked on the left: its spaces stand out, the rest fade
+      queueMicrotask(() => { g.classList.toggle("node-in", !!node && inNode(seat)); g.classList.toggle("node-out", !!node && !inNode(seat)); });
       if (seat.status === "shared") {
         g.querySelector(".cell").style.fill = "";
         g.setAttribute("class", "seat free"); g.querySelector(".stype").textContent = "Shared";
