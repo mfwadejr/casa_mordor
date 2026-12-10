@@ -1010,3 +1010,21 @@ svg[data-wide="1"] .seat .org-dot { r: 7.5; }
 .pp-sw.on { background: #dfe6f0; border-color: var(--navy); }
 .pp-sw.own { opacity: .35; }
 .sp-list > summary { cursor: pointer; color: var(--navy); font-size: 13px; margin: 4px 0 8px; }
+/* division legend v2: offices spaced apart, a division with teams sits in one tray */
+.org-legend li.org-office + li.org-office { border-left: none; margin-left: 22px; padding-left: 0; }
+.org-office-lbl { padding-left: 4px; }
+.org-office-row { gap: 8px; }
+.org-office-row > .org-set + .org-set { border-left: none; margin-left: 0; padding-left: 0; }
+.org-legend .org-chip { padding: 4px 11px 4px 7px; font-size: 12.5px; color: var(--ink); }
+.org-legend .org-chip .sw { width: 10px; height: 10px; }
+.org-tray { flex-wrap: wrap; gap: 3px; background: #f3f5f9; border: 1px solid var(--line); border-radius: 14px; padding: 3px; }
+.org-tray .org-grp-btn { border: none; background: transparent; border-radius: 11px; padding: 4px 10px 4px 8px; font-size: 12.5px; font-weight: 700; color: var(--ink); }
+.org-tray .org-grp-btn:hover { background: #e7ebf2; }
+.org-tray .org-grp-btn.on { background: var(--navy); color: #fff; }
+.org-tray .tray-sep { width: 1px; align-self: stretch; background: #d5dbe4; margin: 4px 3px; }
+.org-tray .org-chip.team { border-color: transparent; background: #fff; box-shadow: 0 1px 1px rgba(20,35,60,.06); }
+.org-tray .org-chip.team:hover { border-color: #c9d2de; }
+.org-tray .org-chip.team.on { border-color: var(--navy); }
+.org-legend { column-gap: 26px; row-gap: 10px; }
+.org-legend li.org-office + li.org-office { margin-left: 0; }
+.org-tray .org-grp-btn.on .sw { box-shadow: 0 0 0 2px #fff; }

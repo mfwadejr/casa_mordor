@@ -701,9 +701,10 @@
   function orgLegendHtml() {
     const chip = (o, label, cls = "") => `<button type="button" class="org-chip ${cls} ${state.orgFilter === o.id ? "on" : ""}" data-org="${o.id}" title="${esc(orgFullName(o))}"><span class="sw" style="background:${o.color};border-color:${o.color}"></span>${esc(label)}</button>`;
     return orgTree().map((off) => `<li class="org-office">${off.office ? `<span class="org-office-lbl">${esc(off.office)}</span>` : ""}<div class="org-office-row">${
-      off.orgs.map((g) => !g.tags.length
+      // divisions on their own first, then any division broken into teams as one tray: division name, then its teams
+      [...off.orgs].sort((x, y) => (x.tags.length > 0) - (y.tags.length > 0)).map((g) => !g.tags.length
         ? (g.base ? `<span class="org-set">${chip(g.base, g.org, "org-main")}</span>` : "")
-        : `<span class="org-set"><button type="button" class="org-grp-btn ${state.orgFilter === "org:" + g.org ? "on" : ""}" data-org="org:${esc(g.org)}" title="Show all of ${esc(g.org)}">${g.base ? `<span class="sw" style="background:${g.base.color};border-color:${g.base.color}"></span>` : ""}${esc(g.org)}</button>${g.tags.map((t) => chip(t, t.tag)).join("")}</span>`).join("")
+        : `<span class="org-set org-tray"><button type="button" class="org-grp-btn ${state.orgFilter === "org:" + g.org ? "on" : ""}" data-org="org:${esc(g.org)}" title="Show all of ${esc(g.org)} and its teams">${g.base ? `<span class="sw" style="background:${g.base.color};border-color:${g.base.color}"></span>` : ""}${esc(g.org)}</button><span class="tray-sep" aria-hidden="true"></span>${g.tags.map((t) => chip(t, t.tag, "team")).join("")}</span>`).join("")
     }</div></li>`).join("");
   }
   const orgDim = (id) => {
