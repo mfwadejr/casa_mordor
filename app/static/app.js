@@ -254,7 +254,7 @@
     const shell = (style) => ol ? el("polygon", { class: "p-building", points: ol, style }, svg)
                                 : el("rect", { class: "p-building", x: 6, y: 6, width: W - 12, height: H - 12, style }, svg);
     shell("stroke:none");
-    if (image) el("image", { href: image, x: 0, y: 0, width: W, height: H, preserveAspectRatio: "none", opacity: L.image_opacity ?? 0.35, class: "trace-img" }, svg);
+    if (image) el("image", { href: image, x: 0, y: 0, width: W, height: H, preserveAspectRatio: "xMinYMin meet", opacity: L.image_opacity ?? 0.35, class: "trace-img" }, svg);
     const ctx = el("g", { class: "ctxLayer" }, svg);
     // bookable rooms are drawn with the spaces (coloured by availability, clickable) rather than as plain rooms
     for (const it of L.items || []) if (!(cubeLayer && it.type === "room" && it.bookable && it.seat_id)) drawContext(ctx, it);
