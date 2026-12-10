@@ -933,3 +933,23 @@ svg[data-wide="1"] .seat .org-dot { r: 7.5; }
 .office-form { display: flex; flex-direction: column; gap: 10px; }
 .office-form label { display: flex; flex-direction: column; gap: 6px; font-size: 12px; font-weight: 600; color: var(--muted); }
 #orgTbl td select[data-of="office"] { min-width: 130px; }
+
+/* Admin › Spaces: tree of bureau › directorate › office on the left */
+.sp-layout { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 16px; align-items: start; }
+.sp-tree { position: sticky; top: 80px; display: flex; flex-direction: column; gap: 2px; padding: 10px; border: 1px solid var(--line); border-radius: 12px; background: #fff; }
+.spt-h { font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); margin: 2px 6px 8px; }
+.spt-node { display: flex; justify-content: space-between; align-items: center; gap: 8px; width: 100%; text-align: left; font: inherit; font-size: 13px; color: var(--ink); background: none; border: 0; border-radius: 8px; padding: 7px 8px; cursor: pointer; }
+.spt-node span { display: flex; flex-direction: column; line-height: 1.15; }
+.spt-node small { font-size: 10.5px; color: var(--muted); font-weight: 500; }
+.spt-node b { font-size: 12px; font-weight: 600; color: var(--muted); }
+.spt-node.lvl0 { font-weight: 700; }
+.spt-node.lvl1 { padding-left: 22px; }
+.spt-node.lvl2 { padding-left: 36px; }
+.spt-node.muted { color: var(--muted); font-weight: 500; margin-top: 6px; border-top: 1px solid var(--line); border-radius: 0 0 8px 8px; }
+.spt-node:hover { background: #f4f6f9; }
+.spt-node.on { background: #e8eef8; color: var(--navy); }
+.spt-node.on b { color: var(--navy); }
+.unit-div { display: block; margin-top: 4px; font-size: 11px; color: var(--muted); }
+#bulkBar .bulk-group select, #bulkBar .bulk-group .csel { min-width: 110px; }
+@media (max-width: 1100px) { .sp-layout { grid-template-columns: 1fr; } .sp-tree { position: static; } }
+.sp-sec-h { font-size: 12px; font-weight: 700; margin: 2px 0 6px; } .sp-sec-h small { color: var(--muted); font-weight: 500; } .sp-more { margin-top: 12px; } .sp-more summary { cursor: pointer; font-size: 12px; font-weight: 600; color: var(--muted); }

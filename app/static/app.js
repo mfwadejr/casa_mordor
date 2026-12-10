@@ -448,6 +448,8 @@
   // ----- who can book what (mirrors the server's rules, so the plan never disagrees with Reserve) -----
   const daysBetween = (a, b) => Math.round((new Date(b + "T12:00:00") - new Date(a + "T12:00:00")) / 864e5);
   // returns { k: yours | open | locked, head: short verdict, detail: one plain sentence, why: both }
+  const inUnit = (unit, path) => { const u = (unit || "").toLowerCase(), p = (path || "").toLowerCase(); return !!u && (p === u || p.startsWith(u + "/")); };
+  const fullBookerOf = (x) => x && (x.is_admin || x.books_for_all);
   function access(p, id, date = state.date, viewer = state.user) {
     const seat = state.seats[id];
     if (!p || !seat || seat.status !== "shared") return null;
@@ -464,6 +466,16 @@
     const mineIds = new Set([...(p.extra_orgs || []), ...(own ? [own.id, ...state.orgs.filter((o) => !o.tag && o.org.toLowerCase() === own.org.toLowerCase()).map((o) => o.id)] : [])]);
     const via = org && (seat.also_orgs || []).map((x) => state.orgById[x]).find((o) => o && mineIds.has(o.id));
     if (via) return out("open", you ? "You can book this cube too" : `${name} can book this cube too`, `It belongs to ${org.label}; ${via.label} can book it as well.`);
+    // handed to a bureau / directorate / office but no division yet: everyone under it gets priority
+    if (!org && seat.unit) {
+      const mine = own && inUnit(seat.unit, `${own.office}/${own.org}`);
+      if (mine) return out("yours", you ? "Your office's cube" : `${name}'s office's cube`, `${seat.unit} people get priority here.`);
+      if (fullBookerOf(p) || (!you && fullBookerOf(booker))) return out("open", you ? "You can book this cube" : `You can book this for ${name}`, `It belongs to ${seat.unit}.`);
+      if (S().restrict_org_spaces && !p.can_book_any) return out("locked", you ? "Not available to you" : `Not available to ${name}`, `Only ${seat.unit} people can book this cube.`);
+      const n = +S().outsider_days_ahead, ahead = daysBetween(state.cfg.today, date);
+      if (ahead > n) return out("locked", "Not available yet", `${seat.unit} people get first pick. ${They} can book it from ${fmtDate(addDays(date, -n), { weekday: "short", month: "short", day: "numeric" })}.`);
+      return out("open", you ? "You can book this cube" : `${name} can book this cube`, `It belongs to ${seat.unit}, but it's open to others this close to the day.`);
+    }
     if (!org) return out("open", you ? "You can book this cube" : `${name} can book this cube`, "");
     const fullBooker = (x) => x && (x.is_admin || x.books_for_all);
     if (fullBooker(p) || (!you && fullBooker(booker))) {
@@ -1544,12 +1556,47 @@
   const orgOptions = (sel, none = "— None —") =>
     `<option value="">${none}</option>` + state.orgs.map((o) => `<option value="${o.id}" ${o.id === sel ? "selected" : ""}>${esc(orgPath(o))}</option>`).join("");
 
+  // the bureau / directorate / office a space sits in: its own, else its division's
+  const unitOf = (s) => s?.unit || state.orgById[s?.org_id]?.office || "";
+  // every bureau, directorate and office in the list, as paths: DT, DT/EI, DT/EI/NT
+  function unitPaths() {
+    const out = new Set();
+    for (const p of state.offices || []) { const parts = p.split("/"); for (let i = 1; i <= parts.length; i++) out.add(parts.slice(0, i).join("/")); }
+    return [...out].sort();
+  }
+  const unitLevel = (u) => ["Bureau", "Directorate", "Office"][Math.min(2, u.split("/").length - 1)];
+  const unitOptions = (cur) => `<option value="">— Unassigned —</option>` + unitPaths().map((u) =>
+    `<option value="${esc(u)}" ${u === cur ? "selected" : ""}>${esc(u)}${u.split("/").length < 3 ? ` (whole ${unitLevel(u).toLowerCase()})` : ""}</option>`).join("");
+  function fillBulkUnit(changed) {
+    const parts = (state.offices || []).map((p) => p.split("/"));
+    const opts = (list, cur, any) => `<option value="">${any}</option>` + [...new Set(list)].sort().map((x) => `<option ${x === cur ? "selected" : ""}>${esc(x)}</option>`).join("");
+    const b = changed ? $("bulkB").value : "", d = changed === "d" ? $("bulkD").value : "";
+    if (!changed) $("bulkB").innerHTML = opts(parts.map((p) => p[0]), "", "Any bureau (unassign)");
+    if (changed !== "d") $("bulkD").innerHTML = opts(parts.filter((p) => p[0] === b).map((p) => p[1]), "", b ? "Any directorate" : "—");
+    $("bulkO").innerHTML = opts(parts.filter((p) => p[0] === b && p[1] === d).map((p) => p[2]), "", d ? "Any office" : "—");
+    $("bulkD").disabled = !b; $("bulkO").disabled = !d;
+  }
+  function renderSpTree() {
+    const all = allSpaceIds(), count = (u) => all.filter((id) => inUnit(u, unitOf(state.seats[id]))).length;
+    const none = all.filter((id) => !unitOf(state.seats[id])).length, cur = state.spNode || "";
+    const node = (u) => { const d = u.split("/").length - 1;
+      return `<button type="button" class="spt-node lvl${d}${cur === u ? " on" : ""}" data-node="${esc(u)}" title="${unitLevel(u)} ${esc(u)}"><span>${esc(u.split("/").pop())}<small>${unitLevel(u)}</small></span><b>${count(u)}</b></button>`; };
+    $("spTree").innerHTML = `<div class="spt-h">Spaces by office</div>
+      <button type="button" class="spt-node lvl0${cur === "" ? " on" : ""}" data-node=""><span>This floor</span><b>${seatsIn(null, state.spFloor).length}</b></button>
+      ${unitPaths().map(node).join("")}
+      <button type="button" class="spt-node lvl0 muted${cur === "__none" ? " on" : ""}" data-node="__none"><span>Unassigned</span><b>${none}</b></button>`;
+  }
   function renderSpaces() {
     const sw = whereFilter("sp", { all: false, onChange: () => { state.sel.clear(); renderSpaces(); paintMini(); } });
     state.spFloor = sw.floor();
-    const ids = seatsIn(null, sw.floor());
+    renderSpTree();
+    // a level picked on the left: all of its spaces, on every floor; otherwise this floor's
+    const node = state.spNode || "";
+    const ids = !node ? seatsIn(null, sw.floor())
+      : allSpaceIds().filter((id) => node === "__none" ? !unitOf(state.seats[id]) : inUnit(node, unitOf(state.seats[id])));
     const fl = floorById(sw.floor());
-    $("spCount").textContent = fl ? `${ids.length} space${ids.length === 1 ? "" : "s"} on ${fl.name}` : "";
+    $("spCount").textContent = node ? `${ids.length} space${ids.length === 1 ? "" : "s"} · ${node === "__none" ? "unassigned" : node} · all floors`
+      : fl ? `${ids.length} space${ids.length === 1 ? "" : "s"} on ${fl.name}` : "";
     $("edOpen").disabled = !fl || fl.plan === "builtin";
     $("edOpen").title = fl?.plan === "builtin" ? "This floor uses the original drawing" : "";
     $("edOpen").textContent = fl && fl.plan !== "builtin" && fl.layout?.items?.length ? "Edit floor plan" : "Set up floor plan";
@@ -1559,11 +1606,11 @@
     syncPicks();
   }
   function spaceRowHtml(id) {
-      const s = state.seats[id], org = state.orgById[s.org_id];
+      const s = state.seats[id], org = state.orgById[s.org_id], f = floorById(s.floor_id);
       return `<tr data-id="${id}" class="${state.sel.has(id) ? "hl" : ""}">
         <td class="chk"><input type="checkbox" data-pick ${state.sel.has(id) ? "checked" : ""} aria-label="Select ${dn(id)}"></td>
-        <td class="sid">${org ? `<i class="org-dot" style="background:${org.color}"></i>` : ""}${dn(id)}<small>${typeLabel(id)}</small></td>
-        <td><select data-f="org_id">${orgOptions(s.org_id)}</select></td>
+        <td class="sid">${org ? `<i class="org-dot" style="background:${org.color}"></i>` : ""}${dn(id)}<small>${typeLabel(id)}${state.spNode && f ? ` · ${esc(floorLabel(f))}` : ""}</small></td>
+        <td><select data-f="unit">${unitOptions(unitOf(s))}</select>${org ? `<small class="unit-div" title="Set in Admin › Organization">${esc(org.label)}</small>` : ""}</td>
         <td><select class="st-sel ${s.status}" data-f="status">
           <option value="shared" ${s.status === "shared" ? "selected" : ""}>Shared (bookable)</option>
           <option value="assigned" ${s.status === "assigned" ? "selected" : ""}>Assigned</option>
@@ -1646,7 +1693,7 @@
     $("selAll").checked = n === total; $("selAll").indeterminate = n > 0 && n < total;
     $("bulkCount").textContent = n ? `${n} selected` : "Select spaces to change several at once";
     $("bulkBar").classList.toggle("active", n > 0);
-    for (const b of ["bulkOrgApply", "bulkStatusApply", "bulkClear"]) $(b).disabled = !n;
+    for (const b of ["bulkUnitApply", "bulkStatusApply", "bulkClear"]) $(b).disabled = !n;
     paintMini();
   }
   async function bulkApply(changes, cancel = false) {
@@ -1732,10 +1779,14 @@
       return `<button type="button" class="opick sp-pick${on ? " on" : ""}" data-sid="${id}" aria-pressed="${on}" style="--c:${o.color}"
         title="${other ? `Now belongs to ${esc(other.name)}; choosing it moves it to ${esc(o.name)}` : dn(id)}">${dn(id)}${other ? `<i class="org-dot" style="background:${other.color}" aria-label="${esc(other.name)}"></i>` : ""}<span class="tick">✓</span></button>`;
     };
-    // one section per floor that has cubes
-    const groups = byFloor(allSpaceIds());
-    const chips = groups.map((g) => `${groups.length > 1 ? `<div class="sp-group-h">${esc(floorLabel(g.f))}</div>` : ""}<div class="org-picker sp-grid">${g.ids.map(chip).join("")}</div>`).join("")
-      || `<p class="muted">No cubes yet. Floors get cubes when their plan is drawn.</p>`;
+    // the office's own spaces first (handed out on Admin › Spaces), then everything else folded away
+    const gridOf = (ids) => { const groups = byFloor(ids);
+      return groups.map((g) => `<div class="sp-group-h">${esc(floorLabel(g.f))}</div><div class="org-picker sp-grid">${g.ids.map(chip).join("")}</div>`).join(""); };
+    const mine = o.office ? allSpaceIds().filter((id) => { const u = unitOf(state.seats[id]); return u && (inUnit(u, o.office) || inUnit(o.office, u)); }) : [];
+    const rest = allSpaceIds().filter((id) => !mine.includes(id));
+    const chips = !allSpaceIds().length ? `<p class="muted">No cubes yet. Floors get cubes when their plan is drawn.</p>`
+      : (o.office ? `<div class="sp-sec-h">Spaces for ${esc(o.office)} <small>(${mine.length})</small></div>${gridOf(mine) || `<p class="muted-sm">None yet. Hand spaces to ${esc(o.office)} in Admin › Spaces.</p>`}
+                    <details class="sp-more"${mine.length ? "" : " open"}><summary>Other spaces (${rest.length})</summary>${gridOf(rest)}</details>` : gridOf(allSpaceIds()));
     const html = `<form class="org-sp-form"><p class="hint" style="margin-top:0">Click the spaces that belong to <b>${esc(orgPath(o))}</b>. A coloured dot means the space belongs to another division now; choosing it moves it here.</p>
       <div id="ospGrid" class="sp-groups">${chips}</div>
       <div class="picker-tools"><button type="button" class="linkish" data-sp="free">Select all unassigned</button><button type="button" class="linkish" data-sp="none">Clear</button><span class="sp-count" id="ospCount"></span></div>
@@ -2369,7 +2420,7 @@
       + `<option value="__none">No division</option>`;
     $("orgFilter").value = state.orgFilter;
     $("orgLegend").innerHTML = $("rosterOrgLegend").innerHTML = orgLegendHtml();
-    $("bulkOrg").innerHTML = orgOptions("", "— No division —");
+    fillBulkUnit();
     renderWhere();
     const open = toMin(cfg.open), close = toMin(cfg.close), slot = cfg.slot_minutes;
     const clamp = (v, lo, hi) => toHHMM(Math.min(hi, Math.max(lo, Math.round(toMin(v) / slot) * slot)));
@@ -2830,7 +2881,14 @@
       syncPicks();
     });
     $("bulkClear").addEventListener("click", () => { state.sel.clear(); syncPicks(); });
-    $("bulkOrgApply").addEventListener("click", () => bulkApply({ org_id: $("bulkOrg").value || null }));
+    // bureau › directorate › office, each with Any: the deepest one chosen is where the spaces go
+    $("bulkB").addEventListener("change", () => fillBulkUnit("b"));
+    $("bulkD").addEventListener("change", () => fillBulkUnit("d"));
+    $("bulkUnitApply").addEventListener("click", () => bulkApply({ unit: [$("bulkB").value, $("bulkD").value, $("bulkO").value].filter(Boolean).join("/") }));
+    $("spTree").addEventListener("click", (e) => {
+      const b = e.target.closest("[data-node]"); if (!b) return;
+      state.spNode = b.dataset.node; state.sel.clear(); renderSpaces(); paintMini();
+    });
     $("bulkStatusApply").addEventListener("click", () => bulkApply({ status: $("bulkStatus").value }));
     const setOrgFilter = (v) => {
       state.orgFilter = v; $("orgFilter").value = v;

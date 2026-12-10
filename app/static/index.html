@@ -192,7 +192,7 @@
 
         <!-- Spaces -->
         <div class="admin-sec" id="sec-spaces">
-          <p class="sec-intro">Choose whether each space is <b>shared</b> (bookable), <b>assigned</b> to someone, or <b>out of service</b>, and which <b>division</b> it belongs to. Tick spaces in the table, or click them on the plan, to change several at once.</p>
+          <p class="sec-intro">Hand spaces to a <b>bureau</b>, <b>directorate</b> or <b>office</b>, and choose whether each is <b>shared</b> (bookable), <b>assigned</b> to someone, or <b>out of service</b>. Everyone under the office can book its spaces; break them down to divisions and teams in <b>Admin › Organization</b>. Click a level on the left to see all of its spaces, on every floor. Tick spaces in the table, or click them on the plan, to change several at once.</p>
           <div class="filters where-filters">
             <label>Building<select id="spBld"></select></label>
             <label>Floor<select id="spFlr"></select></label>
@@ -242,20 +242,21 @@
           </div>
           <div class="bulk-bar" id="bulkBar">
             <span class="bulk-count" id="bulkCount">0 selected</span>
-            <div class="bulk-group"><label>Division</label><select id="bulkOrg"></select><button class="sm-btn save" id="bulkOrgApply">Apply</button></div>
+            <div class="bulk-group"><label>Assign to</label><select id="bulkB" aria-label="Bureau"></select><select id="bulkD" aria-label="Directorate"></select><select id="bulkO" aria-label="Office"></select><button class="sm-btn save" id="bulkUnitApply">Apply</button></div>
             <div class="bulk-group"><label>Status</label><select id="bulkStatus"><option value="shared">Shared (bookable)</option><option value="assigned">Assigned</option><option value="out_of_service">Out of service</option></select><button class="sm-btn save" id="bulkStatusApply">Apply</button></div>
             <button class="ghost-btn sm" id="bulkClear">Clear selection</button>
           </div>
+          <div class="sp-layout"><aside class="sp-tree" id="spTree" aria-label="Spaces by bureau, directorate and office"></aside>
           <div class="admin-split">
             <div class="mini-plan-wrap"><svg id="miniPlan" viewBox="34 34 1112 786" aria-label="Floor plan status"></svg>
               <div class="mini-empty" id="miniEmpty" hidden><b>No plan for this floor yet</b><span>Its cubes appear here once the plan is drawn.</span></div></div>
             <div class="table-wrap">
               <table class="tbl" id="spacesTbl">
-                <thead><tr><th class="chk"><input type="checkbox" id="selAll" aria-label="Select all spaces"></th><th>Space</th><th>Division</th><th>Status</th><th>Assigned to</th><th>Note</th><th class="num">Upcoming</th><th></th></tr></thead>
+                <thead><tr><th class="chk"><input type="checkbox" id="selAll" aria-label="Select all spaces"></th><th>Space</th><th>Bureau / Directorate / Office</th><th>Status</th><th>Assigned to</th><th>Note</th><th class="num">Upcoming</th><th></th></tr></thead>
                 <tbody></tbody>
               </table>
             </div>
-          </div>
+          </div></div>
         </div>
 
         <!-- Division: bureau / directorate / office / division / team -->

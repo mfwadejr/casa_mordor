@@ -192,6 +192,9 @@ def init_db():
                     conn.execute("UPDATE organizations SET grp=? WHERE id=?", (m.group(1).upper(), o["id"]))
         # organizations that may also book a space, besides the one it belongs to (a fallback for when theirs are full)
         conn.execute("CREATE TABLE IF NOT EXISTS seat_orgs (seat_id TEXT NOT NULL, org_id TEXT NOT NULL, PRIMARY KEY (seat_id, org_id))")
+        if "unit" not in {r["name"] for r in conn.execute("PRAGMA table_info(seats)")}:
+            # the bureau / directorate / office a space is handed to on Admin › Spaces (DT, DT/EI or DT/EI/NT)
+            conn.execute("ALTER TABLE seats ADD COLUMN unit TEXT NOT NULL DEFAULT ''")
         ocols = {r["name"] for r in conn.execute("PRAGMA table_info(organizations)")}
         for col in ("office", "org", "tag"):   # directorate (DT/EI/NT) › organization (NO) › tag (Tools)
             if col not in ocols:
@@ -280,6 +283,9 @@ def init_db():
         seed_first_floor(conn)
         fix_first_floor_desks(conn)
         upgrade_second_floor(conn)
+        # spaces already given to a division sit in that division's office
+        conn.execute("UPDATE seats SET unit=(SELECT office FROM organizations o WHERE o.id=seats.org_id) "
+                     "WHERE unit='' AND org_id IS NOT NULL AND EXISTS (SELECT 1 FROM organizations o WHERE o.id=seats.org_id AND o.office<>'')")
         bookable_conference_rooms(conn)
         fix_second_floor_t217(conn)
         fix_second_floor_t219(conn)
@@ -564,6 +570,7 @@ def seat_dict(r):
         "assigned_to": r["assigned_to"] or "", "note": r["note"] or "",
         "org_id": r["org_id"] if "org_id" in r.keys() else None,
         "also_orgs": [x for x in (r["also_orgs"] or "").split(",") if x] if "also_orgs" in r.keys() else [],
+        "unit": r["unit"] if "unit" in r.keys() else "",
         "assigned_user_id": (r["assigned_user_id"] if "assigned_user_id" in r.keys() else None) or None,
         "floor_id": r["floor_id"] if "floor_id" in r.keys() else None,
         "number": (r["number"] if "number" in r.keys() else None) or dn(r["id"]),
@@ -621,6 +628,23 @@ def member_org_ids(conn, user):
         for r in conn.execute("SELECT id FROM organizations WHERE org=? COLLATE NOCASE AND tag=''", (own["org"] or "",)):
             ids.add(r["id"])
     return ids
+
+
+def in_unit(unit, path):
+    """True when path (DT/EI/NT/NO) is the unit (DT/EI) or sits under it."""
+    unit, path = (unit or "").lower(), (path or "").lower()
+    return bool(unit) and (path == unit or path.startswith(unit + "/"))
+
+
+def valid_unit(conn, unit):
+    """A bureau, directorate or office that exists in the list of offices (DT, DT/EI, DT/EI/NT)."""
+    unit = "/".join(x.strip() for x in str(unit or "").split("/") if x.strip())
+    if not unit:
+        return ""
+    for (path,) in conn.execute("SELECT path FROM offices"):
+        if in_unit(unit, path):
+            return "/".join(path.split("/")[:unit.count("/") + 1])
+    raise ApiError(400, f"{unit} isn't a bureau, directorate or office in the list.")
 
 
 def managed_org_ids(r):
@@ -1019,6 +1043,17 @@ def validate_booking(conn, p, user, by_admin=False, total_minutes=None, continua
                 opens = (d - timedelta(days=n)).strftime("%a %b %-d")
                 raise ApiError(400, f"{dn(seat_id)} belongs to {org['name']}, whose members get priority. "
                                     f"Others can book it {when} (from {opens}).")
+    elif seat["unit"] if "unit" in seat.keys() else "":
+        own = conn.execute("SELECT office, org FROM organizations WHERE name=? COLLATE NOCASE", ((user["org"] or "").strip(),)).fetchone()
+        member = bool(own) and in_unit(seat["unit"], f"{own['office']}/{own['org']}")
+        if not member:
+            if cfg["restrict_org_spaces"] and not elevated:
+                raise ApiError(400, f"{dn(seat_id)} is reserved for {seat['unit']}. Ask an administrator if you need to book it.")
+            ahead = (d - today_local(tz)).days
+            if not is_admin and ahead > cfg["outsider_days_ahead"]:
+                n = cfg["outsider_days_ahead"]
+                when = "on the day" if n == 0 else ("the day before or on the day" if n == 1 else f"up to {n} days ahead")
+                raise ApiError(400, f"{dn(seat_id)} belongs to {seat['unit']}, whose people get priority. Others can book it {when}.")
     today = today_local(tz)
     if d < today:
         raise ApiError(400, "Reservations can't be made for past dates.")
@@ -1562,6 +1597,7 @@ class Handler(SimpleHTTPRequestHandler):
         if "org_id" in p and p["org_id"]:
             if not conn.execute("SELECT 1 FROM organizations WHERE id=?", (p["org_id"],)).fetchone():
                 raise ApiError(400, "Unknown division.")
+        new_unit = valid_unit(conn, p["unit"]) if "unit" in p else None
         today = today_local().isoformat()
         plan, conflicts = [], 0
         for sid in ids:
@@ -1582,23 +1618,34 @@ class Handler(SimpleHTTPRequestHandler):
                         status = "assigned"
             note = str(p.get("note", row["note"] or "")).strip()[:200]
             org_id = (p.get("org_id") or None) if "org_id" in p else row["org_id"]
+            unit = row["unit"] if "unit" in row.keys() else ""
+            if new_unit is not None:
+                unit = new_unit
+                # moving a space to another bureau / directorate / office takes it away from a division outside it
+                if org_id and not in_unit(unit, (conn.execute("SELECT office FROM organizations WHERE id=?", (org_id,)).fetchone() or {"office": ""})["office"]):
+                    org_id = None
+            elif "org_id" in p and org_id:
+                # a division taking a space: it sits in that division's office
+                office = conn.execute("SELECT office FROM organizations WHERE id=?", (org_id,)).fetchone()["office"]
+                if office and not in_unit(unit, office):
+                    unit = office
             # a space can be assigned before the person is known; the name can be added later
             if status != "shared":  # non-shared spaces can't keep future bookings
                 conflicts += conn.execute(
                     "SELECT COUNT(*) FROM reservations WHERE seat_id=? AND day>=?", (sid, today)).fetchone()[0]
             keep = status == "assigned"
-            plan.append((sid, status, assigned_to if keep else "", note, org_id, assigned_uid if keep else None))
+            plan.append((sid, status, assigned_to if keep else "", note, org_id, assigned_uid if keep else None, unit))
         return plan, conflicts
 
     @staticmethod
     def _apply_seat_changes(conn, plan):
         today, cancelled = today_local().isoformat(), 0
-        for sid, status, assigned_to, note, org_id, assigned_uid in plan:
+        for sid, status, assigned_to, note, org_id, assigned_uid, unit in plan:
             if status != "shared":
                 cancelled += conn.execute(
                     "DELETE FROM reservations WHERE seat_id=? AND day>=?", (sid, today)).rowcount
-            conn.execute("UPDATE seats SET status=?, assigned_to=?, note=?, org_id=?, assigned_user_id=? WHERE id=?",
-                         (status, assigned_to, note, org_id, assigned_uid, sid))
+            conn.execute("UPDATE seats SET status=?, assigned_to=?, note=?, org_id=?, assigned_user_id=?, unit=? WHERE id=?",
+                         (status, assigned_to, note, org_id, assigned_uid, unit, sid))
         return cancelled
 
     def admin_update_seat(self, sid, p):
@@ -1611,7 +1658,7 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_json(200, {"seat": seat_dict(row), "cancelled": cancelled})
 
     def admin_bulk_seats(self, p):
-        changes = {k: p[k] for k in ("status", "assigned_to", "note", "org_id") if k in p}
+        changes = {k: p[k] for k in ("status", "assigned_to", "note", "org_id", "unit") if k in p}
         if not changes:
             raise ApiError(400, "Nothing to change.")
         with _db_lock, db() as conn:
