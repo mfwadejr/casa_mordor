@@ -69,7 +69,7 @@
       </div>
     </div>
     <div class="field-group" id="orgFilterGroup" hidden>
-      <label class="lbl">Organization</label>
+      <label class="lbl">Division</label>
       <select id="orgFilter"></select>
     </div>
     <div class="stats" id="stats"></div>
@@ -180,7 +180,7 @@
             <nav class="seg" id="adminNav">
               <button data-sec="locations">Locations</button>
               <button data-sec="spaces" class="on">Spaces</button>
-              <button data-sec="orgs">Organizations</button>
+              <button data-sec="orgs">Organization</button>
               <button data-sec="users">Users</button>
               <button data-sec="reservations">Reservations</button>
               <button data-sec="settings">Booking rules</button>
@@ -192,7 +192,7 @@
 
         <!-- Spaces -->
         <div class="admin-sec" id="sec-spaces">
-          <p class="sec-intro">Choose whether each space is <b>shared</b> (bookable), <b>assigned</b> to someone, or <b>out of service</b>, and which <b>organization</b> it belongs to. Tick spaces in the table, or click them on the plan, to change several at once.</p>
+          <p class="sec-intro">Choose whether each space is <b>shared</b> (bookable), <b>assigned</b> to someone, or <b>out of service</b>, and which <b>division</b> it belongs to. Tick spaces in the table, or click them on the plan, to change several at once.</p>
           <div class="filters where-filters">
             <label>Building<select id="spBld"></select></label>
             <label>Floor<select id="spFlr"></select></label>
@@ -242,7 +242,7 @@
           </div>
           <div class="bulk-bar" id="bulkBar">
             <span class="bulk-count" id="bulkCount">0 selected</span>
-            <div class="bulk-group"><label>Organization</label><select id="bulkOrg"></select><button class="sm-btn save" id="bulkOrgApply">Apply</button></div>
+            <div class="bulk-group"><label>Division</label><select id="bulkOrg"></select><button class="sm-btn save" id="bulkOrgApply">Apply</button></div>
             <div class="bulk-group"><label>Status</label><select id="bulkStatus"><option value="shared">Shared (bookable)</option><option value="assigned">Assigned</option><option value="out_of_service">Out of service</option></select><button class="sm-btn save" id="bulkStatusApply">Apply</button></div>
             <button class="ghost-btn sm" id="bulkClear">Clear selection</button>
           </div>
@@ -251,44 +251,46 @@
               <div class="mini-empty" id="miniEmpty" hidden><b>No plan for this floor yet</b><span>Its cubes appear here once the plan is drawn.</span></div></div>
             <div class="table-wrap">
               <table class="tbl" id="spacesTbl">
-                <thead><tr><th class="chk"><input type="checkbox" id="selAll" aria-label="Select all spaces"></th><th>Space</th><th>Organization</th><th>Status</th><th>Assigned to</th><th>Note</th><th class="num">Upcoming</th><th></th></tr></thead>
+                <thead><tr><th class="chk"><input type="checkbox" id="selAll" aria-label="Select all spaces"></th><th>Space</th><th>Division</th><th>Status</th><th>Assigned to</th><th>Note</th><th class="num">Upcoming</th><th></th></tr></thead>
                 <tbody></tbody>
               </table>
             </div>
           </div>
         </div>
 
-        <!-- Organizations -->
+        <!-- Division: bureau / directorate / office / division / team -->
         <div class="admin-sec" id="sec-orgs" hidden>
-          <p class="sec-intro">Organizations group spaces by team, for example <b>FWOPS</b> or <b>NetOpsT3</b>. Each gets a color on the floor plan. Use <b>Choose spaces</b> on each row to pick its cubes (or select several in <b>Spaces</b> and use the bulk bar). A person's organization is set on their account (<b>Users</b>); members get priority on their organization's spaces, and with <b>Anyone can book any space</b> turned off (in Booking rules) only members can book them. Use <b>Users › Edit › Can also book for</b> to let someone book for more than one organization. <b>Group admins</b> can book (and cancel) on behalf of their organization's members: they pick the person from a <b>Book for</b> list when booking. Each organization can sit under a <b>directorate</b> (for example <b>DT/EI/NT</b>, making DT/EI/NT/NO) and can have <b>tags</b> for its teams (for example NO · Tools, NO · DDI). To add a tag, enter its organization and the tag name. The floor plan legend groups everything the same way; clicking an organization there highlights all of its tags.</p>
+          <p class="sec-intro">Your organization is laid out as <b>Bureau</b> (DT) › <b>Directorate</b> (EI) › <b>Office</b> (NT) › <b>Division</b> (NO), so NO reads as <b>DT/EI/NT/NO</b>. A division can have <b>teams</b> (NO · Tools, NO · DDI); divisions without teams work on their own. Each division and team gets a color on the floor plan. Use <b>Choose spaces</b> to give it its own cubes, and <b>Can also book</b> for other spaces it may use when its own are taken. A person's division is set on their account (<b>Users</b>). <b>Group admins</b> can book (and cancel) on behalf of their division's members.</p>
           <form class="filters" id="orgForm">
-            <label>Directorate <span class="opt">(optional)</span><input id="orgOffice" maxlength="40" placeholder="e.g. DT/EI/NT" list="orgOfficeList"></label>
-            <label>Organization<input id="orgName" maxlength="30" placeholder="e.g. NO" list="orgOrgList" required></label>
-            <label>Tag <span class="opt">(optional)</span><input id="orgTag" maxlength="30" placeholder="e.g. Tools"></label>
-            <datalist id="orgOfficeList"></datalist><datalist id="orgOrgList"></datalist>
+            <label class="lvl">Bureau<input id="orgBureau" maxlength="20" placeholder="DT" list="orgBureauList"></label>
+            <label class="lvl">Directorate<input id="orgDir" maxlength="20" placeholder="EI" list="orgDirList"></label>
+            <label class="lvl">Office<input id="orgOfc" maxlength="20" placeholder="NT" list="orgOfcList"></label>
+            <label>Division<input id="orgName" maxlength="30" placeholder="e.g. NO" list="orgOrgList" required></label>
+            <label>Team <span class="opt">(optional)</span><input id="orgTag" maxlength="30" placeholder="e.g. Tools"></label>
+            <datalist id="orgBureauList"></datalist><datalist id="orgDirList"></datalist><datalist id="orgOfcList"></datalist><datalist id="orgOrgList"></datalist>
             <label>Color<span class="color-field"><input type="color" id="orgColor" value="#7c3aed"></span></label>
-            <button class="primary-btn" type="submit">Add organization</button>
+            <button class="primary-btn" type="submit">Add</button>
           </form>
           <div class="table-wrap">
-            <table class="tbl" id="orgTbl"><thead><tr><th>Directorate</th><th>Organization / tag</th><th>Color</th><th>Spaces</th><th>Group admins</th><th></th></tr></thead><tbody></tbody></table>
+            <table class="tbl" id="orgTbl"><thead><tr><th>Bureau / Directorate / Office</th><th>Division / team</th><th>Color</th><th>Spaces</th><th>Group admins</th><th></th></tr></thead><tbody></tbody></table>
           </div>
         </div>
 
         <!-- Users -->
         <div class="admin-sec" id="sec-users" hidden>
-          <p class="sec-intro">People sign in with their username to book. Usernames are the first name plus last initial, for example <b>MarvinW</b>. No emails are sent, so if someone forgets their password, <b>reset</b> it here: they sign in with the temporary password and must choose a new one. Use <b>Role</b> to fit each person: <b>User</b> follows the normal rules, <b>Book any space</b> can book any shared space (including other organizations', within the priority window) without the per-person limits, <b>Booking agent</b> can book any space <i>for anyone</i> without those rules but doesn't see this Admin area, and <b>Admin</b> can do all of that and manage everything here. Use <b>Edit</b> to change someone's name or organization, or let them book for other organizations too.</p>
+          <p class="sec-intro">People sign in with their username to book. Usernames are the first name plus last initial, for example <b>MarvinW</b>. No emails are sent, so if someone forgets their password, <b>reset</b> it here: they sign in with the temporary password and must choose a new one. Use <b>Role</b> to fit each person: <b>User</b> follows the normal rules, <b>Book any space</b> can book any shared space (including other divisions', within the priority window) without the per-person limits, <b>Booking agent</b> can book any space <i>for anyone</i> without those rules but doesn't see this Admin area, and <b>Admin</b> can do all of that and manage everything here. Use <b>Edit</b> to change someone's name or division, or let them book for other divisions too.</p>
           <form class="filters" id="userForm" autocomplete="off">
             <label>First name<input id="nuFirst" maxlength="40" required></label>
             <label>Last name<input id="nuLast" maxlength="40" required></label>
             <label>Username<input id="nuUser" maxlength="30" required placeholder="From their name"></label>
-            <label>Organization<select id="nuOrg"></select></label>
+            <label>Division<select id="nuOrg"></select></label>
             <label><span>Temporary password <span class="opt">(blank = generate)</span></span><input id="nuPw" maxlength="128" placeholder="Welcome-1234"></label>
             <label>Role<select id="nuRole"><option value="user">User</option><option value="any_space">Book any space</option><option value="booking_agent">Booking agent</option><option value="admin">Admin</option></select></label>
             <button class="primary-btn" type="submit">Create account</button>
           </form>
-          <div class="filters"><label class="grow">Search<input id="userQ" placeholder="Username, name or organization"></label></div>
+          <div class="filters"><label class="grow">Search<input id="userQ" placeholder="Username, name or division"></label></div>
           <div class="table-wrap">
-            <table class="tbl" id="usersTbl"><thead><tr><th>Username</th><th>Name</th><th>Organization</th><th>Role</th><th>Status</th><th>Last sign-in</th><th class="num">Upcoming</th><th></th></tr></thead><tbody></tbody></table>
+            <table class="tbl" id="usersTbl"><thead><tr><th>Username</th><th>Name</th><th>Division</th><th>Role</th><th>Status</th><th>Last sign-in</th><th class="num">Upcoming</th><th></th></tr></thead><tbody></tbody></table>
           </div>
         </div>
 
@@ -300,13 +302,13 @@
             <label>Building<select id="rfBld"></select></label>
             <label>Floor<select id="rfFlr"></select></label>
             <label>Space<select id="rfSeat"><option value="">All spaces</option></select></label>
-            <label class="grow">Search<input id="rfQ" placeholder="Name, username or organization"></label>
+            <label class="grow">Search<input id="rfQ" placeholder="Name, username or division"></label>
             <button class="primary-btn" type="submit">Apply</button>
             <button class="ghost-btn" type="button" id="rfExport">Export CSV</button>
           </form>
           <div class="table-wrap">
             <table class="tbl" id="resTbl">
-              <thead><tr><th>Date</th><th>Space</th><th>Time</th><th>Name</th><th>Username</th><th>Organization</th><th>Notes</th><th></th></tr></thead>
+              <thead><tr><th>Date</th><th>Space</th><th>Time</th><th>Name</th><th>Username</th><th>Division</th><th>Notes</th><th></th></tr></thead>
               <tbody></tbody>
             </table>
           </div>
@@ -357,13 +359,13 @@
               <div class="rf" data-key="allow_multiple_per_person"><label class="check"><input type="checkbox" name="allow_multiple_per_person"> Allow one person to book several spaces at the same time</label></div>
             </fieldset>
             <fieldset class="rcard">
-              <legend>Organization spaces</legend>
-              <div class="rf" data-key="restrict_org_spaces"><label class="check"><input type="checkbox" name="anyone_any_space"> Anyone can book any space</label><p class="hint">Off: only members (and the <b>Book any space</b> role) can book an organization's cubes.</p></div>
+              <legend>Division spaces</legend>
+              <div class="rf" data-key="restrict_org_spaces"><label class="check"><input type="checkbox" name="anyone_any_space"> Anyone can book any space</label><p class="hint">Off: only members (and the <b>Book any space</b> role) can book an division's cubes.</p></div>
               <div class="rrow two">
                 <div class="rf" data-key="outsider_days_ahead"><label><span>Non-members can book <span class="opt">days ahead</span></span><input name="outsider_days_ahead" type="number" min="0" max="365"></label></div>
-                <div class="rf" data-key="own_org_first"><label>Own organization first<select name="own_org_first"><option value="0">Off</option><option value="1">Suggest</option><option value="2">Require</option></select></label></div>
+                <div class="rf" data-key="own_org_first"><label>Own division first<select name="own_org_first"><option value="0">Off</option><option value="1">Suggest</option><option value="2">Require</option></select></label></div>
               </div>
-              <p class="hint">Members get first pick; others can book this close to the date (1 = the day before). <b>Own organization first</b> points people to free cubes in their primary organization before they take another one; <b>Require</b> refuses until those are full. Admins and booking agents are exempt.</p>
+              <p class="hint">Members get first pick; others can book this close to the date (1 = the day before). <b>Own division first</b> points people to free cubes in their primary division before they take another one; <b>Require</b> refuses until those are full. Admins and booking agents are exempt.</p>
             </fieldset>
             <fieldset class="rcard global-only">
               <legend>All buildings</legend>
@@ -462,10 +464,10 @@
             <label>Name of the person<input name="guest_name" id="gName" list="gNames" maxlength="80" autocomplete="off" placeholder="e.g. Jane Doe"></label>
             <datalist id="gNames"></datalist>
             <div class="row two">
-              <label>Organization<select name="guest_org" id="gOrg"></select></label>
+              <label>Division<select name="guest_org" id="gOrg"></select></label>
               <label>Email or phone<input name="guest_contact" id="gContact" maxlength="120" autocomplete="off" placeholder="Optional"></label>
             </div>
-            <p class="hint">For someone who doesn't have an account. Their organization decides which cubes they can use. If they sign up later, an administrator can move these bookings to their account.</p>
+            <p class="hint">For someone who doesn't have an account. Their division decides which cubes they can use. If they sign up later, an administrator can move these bookings to their account.</p>
           </div>
           <div class="booking-as" id="bookingAs"></div>
           <div class="row">
@@ -517,7 +519,7 @@
       <form id="signupForm" autocomplete="off" hidden>
         <div class="row two"><label>First name<input id="suFirst" autocomplete="given-name" required></label><label>Last name<input id="suLast" autocomplete="family-name" required></label></div>
         <label>Username<input id="suUser" autocomplete="username" required placeholder="Fills in from your name"><small class="hint" id="suHint">Your first name plus your last initial. It fills in as you type your name.</small></label>
-        <label><span>Organization <span class="opt">(optional)</span></span><select id="suOrg"></select></label>
+        <label><span>Division <span class="opt">(optional)</span></span><select id="suOrg"></select></label>
         <div class="row two"><label>Password<input id="suPw" type="password" autocomplete="new-password" required></label><label>Confirm password<input id="suPw2" type="password" autocomplete="new-password" required></label></div>
         <small class="hint">At least 8 characters. No email is sent, so keep your password somewhere safe.</small>
         <div class="form-msg" id="suMsg" role="alert"></div>
@@ -532,7 +534,7 @@
     <div class="modal auth" role="dialog" aria-modal="true" aria-labelledby="setupTitle">
       <div class="setup-badge"><svg viewBox="0 0 32 32" width="34" height="34" aria-hidden="true"><rect width="32" height="32" rx="7" fill="#1f3a5f"/><rect x="7" y="9" width="18" height="4" rx="1" fill="#fff"/><rect x="7" y="9" width="4" height="14" rx="1" fill="#fff"/><circle cx="19" cy="20" r="3.5" fill="#40c1ac"/></svg></div>
       <h3 id="setupTitle">Set up Cubicle Hotel</h3>
-      <p class="muted setup-intro">Create the administrator account. You'll use it to manage spaces, organizations, users and booking rules, and you can make other people admins later.</p>
+      <p class="muted setup-intro">Create the administrator account. You'll use it to manage spaces, divisions, users and booking rules, and you can make other people admins later.</p>
       <form id="setupForm" autocomplete="off">
         <div class="row two"><label>First name<input id="stFirst" autocomplete="given-name" required></label><label>Last name<input id="stLast" autocomplete="family-name" required></label></div>
         <label>Username<input id="stUser" autocomplete="username" required placeholder="Fills in from your name"><small class="hint" id="stHint">Your first name plus your last initial. It fills in as you type your name.</small></label>

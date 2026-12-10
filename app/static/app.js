@@ -66,7 +66,7 @@
     if (floorById(state.floorId)) return state.floorId;
     const saved = store.get("ch_floor");
     if (floorById(saved)) return saved;
-    // home floor: where the person's organization has cubes, else the drawn floor, else the first
+    // home floor: where the person's division has cubes, else the drawn floor, else the first
     const org = state.orgs.find((o) => o.name.toLowerCase() === (state.user?.org || "").toLowerCase());
     const home = org && Object.values(state.seats).find((x) => x.org_id === org.id)?.floor_id;
     return (floorById(home) && home) || floors.find((f) => f.plan === "builtin")?.id || floors[0]?.id || null;
@@ -354,16 +354,16 @@
   function seatLabels(g, s, cx, ty, tyB) {
     const { w } = s;
     if (!s.id) return;
-    // labels sit on the open side; they move up a little when an organization badge is shown
+    // labels sit on the open side; they move up a little when an division badge is shown
     // U-shape: the number sits below the chair, on the open floor of the cube
     g.dataset.ty = ty; g.dataset.tyb = tyB; g.dataset.cx = cx; g.dataset.maxw = w - 28;
     const t1 = el("text", { class: "sid", x: cx, y: ty, "text-anchor": "middle" }, g); t1.textContent = s.label ?? dn(s.id);
-    // ★ = their organization's space (priority), 🔒 = not bookable for them; sits just right of the number
+    // ★ = their division's space (priority), 🔒 = not bookable for them; sits just right of the number
     const mk = el("g", { class: "acc-mark", style: "display:none" }, g);
     el("circle", { r: 8.5 }, mk);
     el("text", { "text-anchor": "middle", y: 3.8 }, mk);
     el("text", { class: "stype", x: cx, y: ty + (s.kind === "room" ? 19 : 13), "text-anchor": "middle" }, g);
-    // organization: a coloured dot just left of the number (the legend chips say which colour is which)
+    // division: a coloured dot just left of the number (the legend chips say which colour is which)
     el("circle", { class: "org-dot", r: 6, cy: ty - 6, style: "display:none" }, g);
   }
   // chair facing the desk: backrest away from the work surface
@@ -410,12 +410,12 @@
     return segs.reduce((acc, [a, b]) => acc + (b - a), 0) >= we - ws ? "booked" : "partial";
   }
 
-  // show/hide the organization badge and shift the labels to make room
+  // show/hide the division badge and shift the labels to make room
   function paintOrg(g, seat) {
     const dot = g.querySelector(".org-dot");
     if (!dot) return;
     const org = state.orgById[seat?.org_id], cx = +g.dataset.cx, ty = +g.dataset.ty, sid = g.querySelector(".sid");
-    // the number never moves; with an organization it shifts right a little to make room for the dot
+    // the number never moves; with an division it shifts right a little to make room for the dot
     let half = 0;
     try { half = sid.getComputedTextLength() / 2; } catch { half = (sid.textContent || "").length * 5.5; }
     if (!half) half = (sid.textContent || "").length * 5.5;
@@ -456,11 +456,11 @@
     const they = you ? "you" : name, They = you ? "You" : name;
     const out = (k, head, detail) => ({ k, head, detail, why: detail ? `${head}. ${detail}` : head });
     const own = state.orgs.find((o) => o.name.toLowerCase() === (p.org || "").toLowerCase());
-    // a plain organization's cube (NO) belongs to everyone in it, whatever their tag (NO · Tools)
+    // a plain division's cube (NO) belongs to everyone in it, whatever their tag (NO · Tools)
     const primary = org && own && (own.id === org.id || (!org.tag && own.org.toLowerCase() === org.org.toLowerCase()));
-    if (primary) return out("yours", you ? "Your organization's cube" : `${name}'s organization's cube`, `${org.label} members get priority here.`);
+    if (primary) return out("yours", you ? "Your division's cube" : `${name}'s division's cube`, `${org.label} members get priority here.`);
     if (org && (p.extra_orgs || []).includes(org.id)) return out("yours", `${They} can book for ${org.label}`, `An administrator gave ${you ? "you" : "them"} member access, so ${you ? "you get" : "they get"} priority.`);
-    // organizations an administrator lets book this cube too, when their own are taken
+    // divisions an administrator lets book this cube too, when their own are taken
     const mineIds = new Set([...(p.extra_orgs || []), ...(own ? [own.id, ...state.orgs.filter((o) => !o.tag && o.org.toLowerCase() === own.org.toLowerCase()).map((o) => o.id)] : [])]);
     const via = org && (seat.also_orgs || []).map((x) => state.orgById[x]).find((o) => o && mineIds.has(o.id));
     if (via) return out("open", you ? "You can book this cube too" : `${name} can book this cube too`, `It belongs to ${org.label}; ${via.label} can book it as well.`);
@@ -492,9 +492,9 @@
   }
   const showAccessFor = () => (state.user ? bookingFor() : null);
   // no "can book" item: an unmarked cube is bookable, and green already means Available
-  const accessLegendHtml = (who) => `<li class="acc-k"><span class="acc-sw yours">★</span>${who.id === state.user.id ? "Your" : "Their"} organization</li><li class="acc-k"><span class="acc-sw locked">🔒</span>Faded = can't book</li>${who.id !== state.user.id ? `<li class="acc-for">Showing for <b>${esc(who.name)}</b></li>` : ""}`;
-  // ★ beside the cube number in the roster when it's their organization's space (doesn't depend on the date)
-  const rosterStar = (id) => access(showAccessFor(), id)?.k === "yours" ? `<span class="rstar" title="${showAccessFor()?.id === state.user?.id ? "Your" : "Their"} organization's space (priority)">★</span>` : "";
+  const accessLegendHtml = (who) => `<li class="acc-k"><span class="acc-sw yours">★</span>${who.id === state.user.id ? "Your" : "Their"} division</li><li class="acc-k"><span class="acc-sw locked">🔒</span>Faded = can't book</li>${who.id !== state.user.id ? `<li class="acc-for">Showing for <b>${esc(who.name)}</b></li>` : ""}`;
+  // ★ beside the cube number in the roster when it's their division's space (doesn't depend on the date)
+  const rosterStar = (id) => access(showAccessFor(), id)?.k === "yours" ? `<span class="rstar" title="${showAccessFor()?.id === state.user?.id ? "Your" : "Their"} division's space (priority)">★</span>` : "";
 
   function renderPlan() {
     paintLegendWindow();
@@ -586,10 +586,10 @@
   }
 
   // Proposed booking (form From/To) drawn on the side-panel timeline, coloured by status
-  // ----- own organization first: free cubes in their PRIMARY organization for the chosen window -----
+  // ----- own division first: free cubes in their PRIMARY division for the chosen window -----
   function ownOrgFree() {
     const p = showAccessFor(), id = state.selected, mode = +(S().own_org_first ?? 1);
-    if (isRoom(id)) return null;   // meeting rooms aren't part of "own organization first"
+    if (isRoom(id)) return null;   // meeting rooms aren't part of "own division first"
     if (!p || !id || !mode || p.is_admin || p.books_for_all || closedReason(state.date)) return null;
     const own = state.orgs.find((o) => o.name.toLowerCase() === (p.org || "").trim().toLowerCase());
     if (!own || state.seats[id]?.org_id === own.id) return null;
@@ -615,7 +615,7 @@
     const whose = o.you ? "Your" : `${esc(o.p.first_name)}'s`;
     box.hidden = false;
     box.className = "own-note" + (o.overridable ? "" : " hard");
-    box.innerHTML = `<div><b>${whose} organization (${esc(o.own.name)}) has ${n} cube${n === 1 ? "" : "s"} free</b> for ${when}: ${o.free.map(dn).join(", ")}.
+    box.innerHTML = `<div><b>${whose} division (${esc(o.own.name)}) has ${n} cube${n === 1 ? "" : "s"} free</b> for ${when}: ${o.free.map(dn).join(", ")}.
       ${o.overridable ? `${o.you ? "Please" : "Ideally"} book one of those first.` : "Book one of those first; other cubes open up when they're full."}</div>
       <div class="own-actions">${o.free.slice(0, 4).map((x) => `<button type="button" class="sm-btn" data-own="${x}">Switch to ${dn(x)}</button>`).join("")}</div>`;
     btn.disabled = !o.overridable; btn.textContent = o.overridable ? "Reserve space" : `Book ${esc(o.own.name)} first`;
@@ -672,8 +672,8 @@
     if (!segs.length) return list.length ? "partial" : "free";   // booked only outside the window still counts as partly booked
     return segs.reduce((n, [a, b]) => n + (b - a), 0) >= we - ws ? "booked" : "partial";
   }
-  // organization filter (toolbar or legend): rows of other organizations are faded
-  // directorate › organization › tags, in order: [{ office, orgs: [{ org, base, tags: [] }] }]
+  // division filter (toolbar or legend): rows of other divisions are faded
+  // directorate › division › tags, in order: [{ office, orgs: [{ org, base, tags: [] }] }]
   function orgTree() {
     const offices = [], byOffice = new Map();
     for (const o of state.orgs) {
@@ -698,7 +698,7 @@
   }
   const orgDim = (id) => {
     const f = state.orgFilter, oid = state.seats[id]?.org_id;
-    if (f.startsWith?.("org:")) return (state.orgById[oid]?.org || "").toLowerCase() !== f.slice(4).toLowerCase();   // a whole organization, all its tags
+    if (f.startsWith?.("org:")) return (state.orgById[oid]?.org || "").toLowerCase() !== f.slice(4).toLowerCase();   // a whole division, all its tags
     if (f === "__mine") { const a = access(showAccessFor(), id); return !a || a.k === "locked"; }   // "My spaces": only what they can book
     return !!f && (f === "__none" ? !!oid : oid !== f);
   };
@@ -889,7 +889,7 @@
     $("gNames").innerHTML = state.guests.map((g) => `<option value="${esc(g.name)}">${esc(g.org)}</option>`).join("");
     renderBookingAs();
   }
-  // organization for a guest: required, starts as the booker's own organization when they may use it
+  // division for a guest: required, starts as the booker's own division when they may use it
   function fillGuestOrgs() {
     const sel = $("gOrg"), keep = sel.value, orgs = state.guestOrgs || [];
     const mine = orgs.find((o) => o.name.toLowerCase() === (state.user?.org || "").toLowerCase());
@@ -974,7 +974,7 @@
     const cfg = await api("/api/config");
     if (cfg.public) return showGate(cfg);
     applyConfig(cfg);
-    setUser(state.user);   // re-apply now that organizations are loaded
+    setUser(state.user);   // re-apply now that divisions are loaded
     await loadBookFor();
     if (!state.started) {
       state.started = true;
@@ -1710,7 +1710,7 @@
     }
   }
 
-  // ----- organizations admin -----
+  // ----- divisions admin -----
   const allSpaceIds = () => seatsIn(null, null);
   const orgSpaceIds = (oid) => allSpaceIds().filter((id) => state.seats[id]?.org_id === oid);
   // cubes grouped by floor (in building / floor order)
@@ -1721,8 +1721,8 @@
     return groups.length ? groups.map((g) => `<span class="sp-chips">${many ? `<span class="sp-where">${esc(floorLabel(g.f))}</span>` : ""}${g.ids.map((id) => `<span class="sp-chip">${dn(id)}</span>`).join("")}</span>`).join("")
       : `<span class="muted-sm">None</span>`;
   };
-  // pick one or many cubes for an organization
-  // also = pick the other spaces this organization may book when its own are taken
+  // pick one or many cubes for an division
+  // also = pick the other spaces this division may book when its own are taken
   async function chooseOrgSpaces(oid, also = false) {
     const o = state.orgById[oid];
     if (also) return chooseOrgAlso(o);
@@ -1736,7 +1736,7 @@
     const groups = byFloor(allSpaceIds());
     const chips = groups.map((g) => `${groups.length > 1 ? `<div class="sp-group-h">${esc(floorLabel(g.f))}</div>` : ""}<div class="org-picker sp-grid">${g.ids.map(chip).join("")}</div>`).join("")
       || `<p class="muted">No cubes yet. Floors get cubes when their plan is drawn.</p>`;
-    const html = `<form class="org-sp-form"><p class="hint" style="margin-top:0">Click the spaces that belong to <b>${esc(o.name)}</b>. A coloured dot means the space belongs to another organization now; choosing it moves it here.</p>
+    const html = `<form class="org-sp-form"><p class="hint" style="margin-top:0">Click the spaces that belong to <b>${esc(orgPath(o))}</b>. A coloured dot means the space belongs to another division now; choosing it moves it here.</p>
       <div id="ospGrid" class="sp-groups">${chips}</div>
       <div class="picker-tools"><button type="button" class="linkish" data-sp="free">Select all unassigned</button><button type="button" class="linkish" data-sp="none">Clear</button><span class="sp-count" id="ospCount"></span></div>
       <div class="form-msg" id="ospMsg" role="alert"></div><button type="submit" hidden></button></form>`;
@@ -1772,8 +1772,8 @@
     const groups = byFloor(allSpaceIds());
     const chips = groups.map((g) => `${groups.length > 1 ? `<div class="sp-group-h">${esc(floorLabel(g.f))}</div>` : ""}<div class="org-picker sp-grid">${g.ids.map(chip).join("")}</div>`).join("");
     const owners = [...new Set(allSpaceIds().map((id) => state.seats[id]?.org_id).filter((x) => x && x !== oid))].map((x) => state.orgById[x]).filter(Boolean);
-    const html = `<form class="org-sp-form"><p class="hint" style="margin-top:0">Pick other spaces <b>${esc(orgPath(o))}</b> can book, for example when its own are taken. The spaces keep their own organization (the coloured dot), which still gets priority on them.</p>
-      <div class="picker-tools" style="margin-bottom:8px">Quick add: ${owners.map((x) => `<button type="button" class="linkish" data-owner="${x.id}">all of ${esc(x.label)}</button>`).join(" · ") || "<span class=\"muted-sm\">no other organizations have spaces yet</span>"}</div>
+    const html = `<form class="org-sp-form"><p class="hint" style="margin-top:0">Pick other spaces <b>${esc(orgPath(o))}</b> can book, for example when its own are taken. The spaces keep their own division (the coloured dot), which still gets priority on them.</p>
+      <div class="picker-tools" style="margin-bottom:8px">Quick add: ${owners.map((x) => `<button type="button" class="linkish" data-owner="${x.id}">all of ${esc(x.label)}</button>`).join(" · ") || "<span class=\"muted-sm\">no other divisions have spaces yet</span>"}</div>
       <div id="oaGrid" class="sp-groups">${chips}</div>
       <div class="picker-tools"><button type="button" class="linkish" data-sp="none">Clear</button><span class="sp-count" id="oaCount"></span></div>
       <div class="form-msg" id="oaMsg" role="alert"></div><button type="submit" hidden></button></form>`;
@@ -1792,7 +1792,7 @@
     count();
     if (await done) { toast(`${o.label} can now book ${picked().length} other space${picked().length === 1 ? "" : "s"}`); await reloadConfig(); renderOrgs(); refresh(); }
   }
-  // group admins: people who can book on behalf of an organization's members
+  // group admins: people who can book on behalf of an division's members
   async function chooseOrgManagers(oid) {
     const o = state.orgById[oid];
     let users;
@@ -1829,14 +1829,17 @@
   function renderOrgs() {
     if (!$("orgName").value) $("orgColor").value = nextOrgColor();
     const tb = $("orgTbl").querySelector("tbody");
-    const offices = [...new Set(state.orgs.map((o) => o.office).filter(Boolean))].sort();
-    $("orgOfficeList").innerHTML = offices.map((x) => `<option value="${esc(x)}">`).join("");
+    const opts = (k) => [...new Set(state.orgs.map((o) => o[k]).filter(Boolean))].sort().map((x) => `<option value="${esc(x)}">`).join("");
+    $("orgBureauList").innerHTML = opts("bureau"); $("orgDirList").innerHTML = opts("directorate"); $("orgOfcList").innerHTML = opts("ofc");
     $("orgOrgList").innerHTML = [...new Set(state.orgs.map((o) => o.org))].sort().map((x) => `<option value="${esc(x)}">`).join("");
     const row = (o, isTag) => `
       <tr data-org="${o.id}" class="${isTag ? "org-tag-row" : "org-main-row"}">
-        <td>${isTag ? `<span class="muted-sm">${esc(o.office || "—")}</span>` : `<input data-of="office" value="${esc(o.office)}" maxlength="40" placeholder="None" list="orgOfficeList" aria-label="Directorate">`}</td>
-        <td>${isTag ? `<span class="tag-indent">↳</span><input data-of="tag" value="${esc(o.tag)}" maxlength="30" aria-label="Tag">`
-                    : `<input data-of="org" value="${esc(o.org)}" maxlength="30" aria-label="Organization">`}</td>
+        <td>${isTag ? `<span class="muted-sm">${esc(o.office || "—")}</span>` : `<div class="lvl3">
+              <input data-of="bureau" value="${esc(o.bureau)}" maxlength="20" placeholder="Bureau" list="orgBureauList" aria-label="Bureau">
+              <input data-of="directorate" value="${esc(o.directorate)}" maxlength="20" placeholder="Directorate" list="orgDirList" aria-label="Directorate">
+              <input data-of="ofc" value="${esc(o.ofc)}" maxlength="20" placeholder="Office" list="orgOfcList" aria-label="Office"></div>`}</td>
+        <td>${isTag ? `<span class="tag-indent">↳</span><input data-of="tag" value="${esc(o.tag)}" maxlength="30" aria-label="Team">`
+                    : `<input data-of="org" value="${esc(o.org)}" maxlength="30" aria-label="Division">`}</td>
         <td><span class="color-field"><input type="color" data-of="color" value="${o.color}"></span></td>
         <td><div class="org-spaces">${orgSpaceChips(o.id)}<button class="sm-btn" data-ospaces type="button">${o.spaces ? "Change" : "Choose spaces"}</button></div>
           <div class="org-spaces org-also"><span class="also-lbl">Can also book</span>${o.also ? `<span class="muted-sm">${o.also} space${o.also === 1 ? "" : "s"}</span>` : `<span class="muted-sm">None</span>`}<button class="sm-btn" data-oalso type="button">${o.also ? "Change" : "Add"}</button></div></td>
@@ -1844,9 +1847,9 @@
         <td><div class="row-actions"><button class="sm-btn" data-oundo hidden title="Put this row back the way it was">Undo</button><button class="sm-btn save" data-osave disabled>Save</button><button class="sm-btn danger" data-odel>Delete</button></div></td>
       </tr>`;
     const tree = orgTree();
-    tb.innerHTML = state.orgs.length ? tree.map((off) => `<tr class="org-office-row-h"><td colspan="6">${off.office ? esc(off.office) : "No directorate"}</td></tr>`
+    tb.innerHTML = state.orgs.length ? tree.map((off) => `<tr class="org-office-row-h"><td colspan="6">${off.office ? esc(off.office.split("/").join(" › ")) : "No bureau, directorate or office yet"}</td></tr>`
         + off.orgs.map((g) => (g.base ? row(g.base, false) : `<tr class="org-main-row"><td colspan="6"><b>${esc(g.org)}</b></td></tr>`) + g.tags.map((t) => row(t, true)).join("")).join("")).join("")
-      : `<tr class="empty"><td colspan="6">No organizations yet. Add one above.</td></tr>`;
+      : `<tr class="empty"><td colspan="6">No divisions yet. Add one above.</td></tr>`;
     tb.querySelectorAll("tr[data-org]").forEach((tr) => {
       const id = tr.dataset.org, btn = tr.querySelector("[data-osave]");
       const undo = tr.querySelector("[data-oundo]");
@@ -1855,13 +1858,13 @@
       tr.querySelectorAll("input:not([type=color])").forEach((i) => i.addEventListener("keydown", (e) => { if (e.key === "Enter" && !btn.disabled) btn.click(); }));
       undo.addEventListener("click", () => {
         const o = state.orgById[id];
-        for (const k of ["org", "tag", "office", "color"]) { const i = tr.querySelector(`[data-of="${k}"]`); if (i) i.value = o[k] || ""; }
+        for (const k of ["org", "tag", "bureau", "directorate", "ofc", "color"]) { const i = tr.querySelector(`[data-of="${k}"]`); if (i) i.value = o[k] || ""; }
         btn.disabled = true; undo.hidden = true; tr.classList.remove("dirty");
       });
       btn.addEventListener("click", async () => {
         const o = state.orgById[id];
         const body = o.tag ? { office: o.office, org: o.org, tag: val("tag"), color: val("color") }
-                           : { office: val("office"), org: val("org"), tag: "", color: val("color") };
+                           : { bureau: val("bureau"), directorate: val("directorate"), ofc: val("ofc"), org: val("org"), tag: "", color: val("color") };
         try {
           await api(`/api/admin/orgs/${id}`, { method: "PUT", body: JSON.stringify(body) });
           toast("Saved"); await reloadConfig(); renderOrgs(); refresh();
@@ -1872,8 +1875,8 @@
       tr.querySelector("[data-omgr]").addEventListener("click", () => chooseOrgManagers(id));
       tr.querySelector("[data-odel]").addEventListener("click", async () => {
         const o = state.orgById[id], tags = o.tag ? [] : state.orgs.filter((t) => t.tag && t.org.toLowerCase() === o.org.toLowerCase());
-        if (!(await confirmBox(`Delete ${o.label}?`, (o.spaces ? `Its ${o.spaces} space(s) will no longer belong to any organization. ` : "")
-          + (tags.length ? `Its ${tags.length} tag(s) stay and can be deleted separately. ` : "") + "Existing reservations are kept.", "Delete", "Keep it"))) return;
+        if (!(await confirmBox(`Delete ${o.label}?`, (o.spaces ? `Its ${o.spaces} space(s) will no longer belong to any division. ` : "")
+          + (tags.length ? `Its ${tags.length} team(s) stay and can be deleted separately. ` : "") + "Existing reservations are kept.", "Delete", "Keep it"))) return;
         try { await api(`/api/admin/orgs/${id}`, { method: "DELETE" }); toast(`${o.label} deleted`); await reloadConfig(); renderOrgs(); refresh(); }
         catch (e) { toast(e.message, false); }
       });
@@ -1883,7 +1886,7 @@
     e.preventDefault();
     try {
       const org = $("orgName").value.trim(), tag = $("orgTag").value.trim();
-      await api("/api/admin/orgs", { method: "POST", body: JSON.stringify({ office: $("orgOffice").value, org, tag, color: $("orgColor").value }) });
+      await api("/api/admin/orgs", { method: "POST", body: JSON.stringify({ bureau: $("orgBureau").value, directorate: $("orgDir").value, ofc: $("orgOfc").value, org, tag, color: $("orgColor").value }) });
       toast(`${tag ? `${org} · ${tag}` : org} added`);
       $("orgName").value = ""; $("orgTag").value = ""; $("orgColor").value = nextOrgColor();
       await reloadConfig(); renderOrgs();
@@ -1896,11 +1899,11 @@
   const ROLE_LABELS = { user: "User", any_space: "Book any space", booking_agent: "Booking agent", admin: "Admin" };
   const roleOptions = (cur) => Object.entries(ROLE_LABELS).map(([v, l]) => `<option value="${v}" ${v === cur ? "selected" : ""}>${l}</option>`).join("");
 
-  // additional organizations: a person books these as if they were a member
+  // additional divisions: a person books these as if they were a member
   const extraOrgs = (u) => (u.extra_orgs || []).map((id) => state.orgById[id]).filter((o) => o && o.name !== u.org);
   const extraChips = (u) => extraOrgs(u).map((o) => `<span class="xorg" title="Can also book ${esc(o.name)} spaces" style="--c:${o.color}">+ ${esc(o.name)}</span>`).join("");
   function orgPicker(selected, primary) {
-    if (!state.orgs.length) return `<p class="hint">No organizations yet. Add them in the Organizations section.</p>`;
+    if (!state.orgs.length) return `<p class="hint">No divisions yet. Add them in Admin › Division.</p>`;
     return `<div class="org-picker" id="euExtra">` + state.orgs.map((o) => {
       const on = selected.includes(o.id) && o.name !== primary;
       return `<button type="button" class="opick${on ? " on" : ""}" data-oid="${o.id}" aria-pressed="${on}" style="--c:${o.color}" ${o.name === primary ? "hidden" : ""}><i class="org-dot" style="background:${o.color}"></i>${esc(o.name)}<span class="tick">✓</span></button>`;
@@ -1963,16 +1966,16 @@
         const orgs = `<option value="">— None —</option>` + state.orgs.map((o) => `<option value="${esc(o.name)}" ${o.name === u.org ? "selected" : ""}>${esc(orgPath(o))}</option>`).join("");
         const html = `<form class="edit-user has-preview" id="editUserForm"><div class="eu-fields">
             <div class="row two"><label>First name<input id="euFirst" value="${esc(u.first_name)}" maxlength="40"></label><label>Last name<input id="euLast" value="${esc(u.last_name)}" maxlength="40"></label></div>
-            <label>Primary organization<select id="euOrg">${orgs}</select></label>
+            <label>Primary division<select id="euOrg">${orgs}</select></label>
             <div class="extra-orgs"><div class="lbl">Can also book for <span class="opt">(pick one or many)</span></div>
               ${orgPicker(u.extra_orgs || [], u.org)}
-              <p class="hint">They'll be treated as a member of these organizations: they can book their spaces even when spaces are restricted, and they get members' priority.</p></div>
+              <p class="hint">They'll be treated as a member of these divisions: they can book their spaces even when spaces are restricted, and they get members' priority.</p></div>
             <div class="form-msg" id="euMsg" role="alert"></div></div>
             <div class="eu-preview">
               <div class="lbl">What ${esc(u.first_name)} can book${(() => { const f = previewFloor(); return f ? ` · ${esc(floorLabel(f))}` : ""; })()} <span class="opt">(updates as you change things)</span></div>
               <div class="seg sm" id="euWhen"><button type="button" data-d="0" class="on">Today</button><button type="button" data-d="1">Tomorrow</button><button type="button" data-d="7">In a week</button></div>
               <svg id="euPlan" class="eu-plan" role="img" aria-label="Floor plan preview"></svg>
-              <ul class="legend eu-legend"><li><span class="acc-sw yours">★</span>Their organization</li><li><span class="acc-sw locked">🔒</span>Faded = can't book</li></ul>
+              <ul class="legend eu-legend"><li><span class="acc-sw yours">★</span>Their division</li><li><span class="acc-sw locked">🔒</span>Faded = can't book</li></ul>
               <p class="hint" id="euPrevNote"></p>
             </div>
             <button type="submit" hidden></button></form>`;
@@ -1982,7 +1985,7 @@
           } catch (e) { $("euMsg").className = "form-msg err"; $("euMsg").textContent = e.message; throw e; }
         } });
         wirePicker();
-        // live preview: redraw on any change to organization, extra organizations or the date
+        // live preview: redraw on any change to division, extra divisions or the date
         let previewDays = 0;
         const preview = () => {
           const svg = $("euPlan"); if (!svg) return;
@@ -2008,7 +2011,7 @@
           svg.querySelectorAll(".seat.acc-yours, .seat.acc-open, .seat.acc-locked").forEach((g) => n[g.classList.contains("acc-yours") ? "yours" : g.classList.contains("acc-open") ? "open" : "locked"]++);
           const role = u.is_admin ? "As an admin" : u.books_for_all ? "As a booking agent" : u.can_book_any ? "With Book any space" : "";
           $("euPrevNote").textContent = `${fmtDate(date, { weekday: "short", month: "short", day: "numeric" })}: ${n.yours + n.open} of ${n.yours + n.open + n.locked} shared spaces bookable` +
-            (n.yours ? `, ${n.yours} with priority` : "") + (role ? `. ${role}, organization limits don't apply.` : ".") + " Hover a cube to see why.";
+            (n.yours ? `, ${n.yours} with priority` : "") + (role ? `. ${role}, division limits don't apply.` : ".") + " Hover a cube to see why.";
         };
         $("euOrg").addEventListener("change", preview);
         $("euExtra")?.addEventListener("click", () => setTimeout(preview));
@@ -2031,10 +2034,10 @@
         await showInfo("Temporary password", `<p>Give this to <b>${esc(r.username)}</b>. They'll choose a new password when they sign in.</p><div class="temp-pw"><code>${esc(r.temp_password)}</code><button class="sm-btn" type="button" data-copy="${esc(r.temp_password)}">Copy</button></div>`);
       } else if (act.startsWith("role:")) {
         const role = act.slice(5);
-        const msg = { admin: "Admins can manage spaces, users, organizations, booking rules and all reservations, and book any space at any time.",
-          any_space: "They can book any shared space, including other organizations' spaces (within the priority window), and aren't held to the per-person limits.",
-          booking_agent: "They can book any space for anyone (a Book for list with everyone), skipping organization rules, the priority window and per-person limits, and cancel those bookings. They don't get the Admin area.",
-          user: "Normal booking rules apply: their own organization's spaces and unassigned ones." }[role];
+        const msg = { admin: "Admins can manage spaces, users, divisions, booking rules and all reservations, and book any space at any time.",
+          any_space: "They can book any shared space, including other divisions' spaces (within the priority window), and aren't held to the per-person limits.",
+          booking_agent: "They can book any space for anyone (a Book for list with everyone), skipping division rules, the priority window and per-person limits, and cancel those bookings. They don't get the Admin area.",
+          user: "Normal booking rules apply: their own division's spaces and unassigned ones." }[role];
         if (!(await confirmBox(`Change ${u.username} to ${ROLE_LABELS[role]}?`, msg, "Change role", "Cancel"))) { renderUsers(); return; }
         await api(`/api/admin/users/${uid}`, { method: "PUT", body: JSON.stringify({ role }) });
         toast(`${u.username} is now: ${ROLE_LABELS[role]}`);
@@ -2314,17 +2317,17 @@
     state.orgs = cfg.organizations || []; state.orgById = Object.fromEntries(state.orgs.map((o) => [o.id, o]));
     if (state.orgFilter && !["__none", "__mine"].includes(state.orgFilter) && !state.orgById[state.orgFilter]
         && !(state.orgFilter.startsWith("org:") && state.orgs.some((o) => "org:" + o.org === state.orgFilter))) state.orgFilter = "";
-    // booking-form organization list (keep the current choice)
+    // booking-form division list (keep the current choice)
     // toolbar filter + legend
     $("orgFilterGroup").hidden = !state.orgs.length;
-    $("orgFilter").innerHTML = `<option value="">All organizations</option><option value="__mine">★ My spaces (can book)</option>`
+    $("orgFilter").innerHTML = `<option value="">All divisions</option><option value="__mine">★ My spaces (can book)</option>`
       + orgTree().flatMap((off) => off.orgs).map((g) => !g.tags.length ? (g.base ? `<option value="${g.base.id}">${esc(orgPath(g.base))}</option>` : "")
-          : `<option value="org:${esc(g.org)}">All of ${esc(orgPath(g.base || g.tags[0]).split(" · ")[0])}</option>` + (g.base ? `<option value="${g.base.id}">\u00a0\u00a0${esc(g.org)} (no tag)</option>` : "")
+          : `<option value="org:${esc(g.org)}">All of ${esc(orgPath(g.base || g.tags[0]).split(" · ")[0])}</option>` + (g.base ? `<option value="${g.base.id}">\u00a0\u00a0${esc(g.org)} (no team)</option>` : "")
             + g.tags.map((t) => `<option value="${t.id}">\u00a0\u00a0${esc(g.org)} · ${esc(t.tag)}</option>`).join("")).join("")
-      + `<option value="__none">No organization</option>`;
+      + `<option value="__none">No division</option>`;
     $("orgFilter").value = state.orgFilter;
     $("orgLegend").innerHTML = $("rosterOrgLegend").innerHTML = orgLegendHtml();
-    $("bulkOrg").innerHTML = orgOptions("", "— No organization —");
+    $("bulkOrg").innerHTML = orgOptions("", "— No division —");
     renderWhere();
     const open = toMin(cfg.open), close = toMin(cfg.close), slot = cfg.slot_minutes;
     const clamp = (v, lo, hi) => toHHMM(Math.min(hi, Math.max(lo, Math.round(toMin(v) / slot) * slot)));
@@ -2387,11 +2390,11 @@
         <b>${esc(sh.name)}</b><small>${short(sh.start)}–${short(sh.end)}</small></button>`;
     }).join("");
   }
-  // booking form: if the space belongs to an organization, preselect it and explain
+  // booking form: if the space belongs to an division, preselect it and explain
   // booking panel: who can book this cube, and lock the form when the person can't
   function applySeatOrg(id) {
     const u = bookingFor() || {}, note = $("orgNote"), org = state.orgById[state.seats[id]?.org_id];
-    $("fDept").value = u.org || "";   // bookings record the person's own organization
+    $("fDept").value = u.org || "";   // bookings record the person's own division
     const a = access(u, id);
     const locked = a?.k === "locked";
     $("bookForm").classList.toggle("locked", locked);
@@ -2507,7 +2510,7 @@
     let body, type, ext;
     if (kind === "csv") {
       const q = (v) => `"${String(v ?? "").replaceAll('"', '""')}"`;
-      body = "\ufeff" + [["Room", "Floor", "Date", "Start", "End", "Name", "Organization", "Booked by", "Notes"].map(q).join(","),
+      body = "\ufeff" + [["Room", "Floor", "Date", "Start", "End", "Name", "Division", "Booked by", "Notes"].map(q).join(","),
         ...list.map((r) => [room(r.seat_id).number, room(r.seat_id).floor.name, r.date, r.start, r.end, r.name, r.department, r.booked_by || "", r.notes].map(q).join(","))].join("\r\n");
       type = "text/csv"; ext = "csv";
     } else {
@@ -2643,7 +2646,7 @@
       const body = Object.fromEntries(new FormData(e.target).entries());
       if (body.for_user_id === GUEST) {
         if ($("gName").value.trim().length < 2) { msg.className = "form-msg err"; msg.textContent = "Enter the name of the person who will use the space."; $("gName").focus(); return; }
-        if (!$("gOrg").value) { msg.className = "form-msg err"; msg.textContent = "Choose the organization the person is with."; return; }
+        if (!$("gOrg").value) { msg.className = "form-msg err"; msg.textContent = "Choose the division the person is with."; return; }
       } else { delete body.guest_name; delete body.guest_org; delete body.guest_contact; }
       const btn = $("submitBtn"); btn.disabled = true; btn.textContent = "Reserving…";
       const post = () => api("/api/reservations", { method: "POST", body: JSON.stringify(body) });
@@ -2652,7 +2655,7 @@
         try { ({ reservation: r } = await post()); }
         catch (err) {
           if (!err.data?.own_org_free || !err.data.can_override) throw err;
-          // primary organization has free cubes: confirm before taking this one
+          // primary division has free cubes: confirm before taking this one
           if (!(await confirmBox(`Book ${dn(body.seat_id)} anyway?`, err.message, "Book it anyway", `Pick a ${err.data.own_org} cube`))) {
             msg.className = "form-msg err"; msg.textContent = err.message; return;
           }
@@ -2723,7 +2726,7 @@
         $("setupModal").hidden = true;
         setUser(r.user, r.token);
         await enterApp();
-        await showInfo("You're all set", `<p>Your administrator account <b>${esc(r.user.username)}</b> is ready and you're signed in.</p><p>Next, open <b>⚙ Admin</b> to add organizations, choose which spaces are shared, and create accounts or let people register.</p>`);
+        await showInfo("You're all set", `<p>Your administrator account <b>${esc(r.user.username)}</b> is ready and you're signed in.</p><p>Next, open <b>⚙ Admin</b> to add divisions, choose which spaces are shared, and create accounts or let people register.</p>`);
       } catch (err) {
         if (err.status === 409) { $("setupModal").hidden = true; openAuth("in", err.message); return; }
         msg.className = "form-msg err"; msg.textContent = err.message;
@@ -2833,7 +2836,7 @@
     setInterval(() => { if (!$("sec-settings").hidden && state.view === "admin") updateTzHint(); }, 30000);
     const guestChanged = () => { renderBookingAs(); if (state.selected) applySeatOrg(state.selected); $("formMsg").textContent = ""; renderPlan(); renderProposal(); };
     $("gName").addEventListener("input", () => {
-      // a name used before: fill in its organization and contact
+      // a name used before: fill in its division and contact
       const g = (state.guests || []).find((x) => x.name.toLowerCase() === $("gName").value.trim().toLowerCase());
       if (g) {
         const o = (state.guestOrgs || []).find((x) => x.name === g.org);

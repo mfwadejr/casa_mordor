@@ -197,6 +197,13 @@ def init_db():
             if col not in ocols:
                 conn.execute(f"ALTER TABLE organizations ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
         split_organizations(conn)
+        ocols = {r["name"] for r in conn.execute("PRAGMA table_info(organizations)")}
+        if "bureau" not in ocols:   # DT (bureau) / EI (directorate) / NT (office), split out of the path
+            for col in ("bureau", "dir", "ofc"):
+                conn.execute(f"ALTER TABLE organizations ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
+            for r in conn.execute("SELECT id, office FROM organizations").fetchall():
+                parts = [x.strip() for x in (r["office"] or "").split("/") if x.strip()] + ["", "", ""]
+                conn.execute("UPDATE organizations SET bureau=?, dir=?, ofc=? WHERE id=?", (parts[0], parts[1], "/".join(p for p in parts[2:] if p), r["id"]))
         rcols = {r["name"] for r in conn.execute("PRAGMA table_info(reservations)")}
         if "link_id" not in rcols:   # the two halves of an overnight booking share a link_id
             conn.execute("ALTER TABLE reservations ADD COLUMN link_id TEXT")
@@ -667,9 +674,9 @@ def guest_person(conn, user, p):
         raise ApiError(403, "Only administrators, booking agents and group admins can book for someone without an account.")
     oid = str(p.get("guest_org", "")).strip()
     if not oid:
-        raise ApiError(400, "Choose the organization the person is with.")
+        raise ApiError(400, "Choose the division the person is with.")
     if oid not in allowed:
-        raise ApiError(403, "You can only book guests into the organizations you manage.")
+        raise ApiError(403, "You can only book guests into the divisions you manage.")
     contact = str(p.get("guest_contact", "")).strip()[:120]
     return {"id": guest_id(name), "username": "", "first_name": name, "last_name": "", "org": allowed[oid]["name"],
             "extra_orgs": "[]", "manages_orgs": "[]", "is_admin": 0, "can_book_any": 0, "books_for_all": 0,
@@ -689,13 +696,13 @@ def person_public(r):
 
 def clean_extra_orgs(conn, value):
     if not isinstance(value, list):
-        raise ApiError(400, "Additional organizations must be a list.")
+        raise ApiError(400, "Additional divisions must be a list.")
     known = {r["id"] for r in conn.execute("SELECT id FROM organizations")}
     out = []
     for x in value:
         x = str(x)
         if x not in known:
-            raise ApiError(400, "One of the selected organizations no longer exists. Reload and try again.")
+            raise ApiError(400, "One of the selected divisions no longer exists. Reload and try again.")
         if x not in out:
             out.append(x)
     return json.dumps(out)
@@ -831,6 +838,8 @@ def org_list(conn, with_managers=False):
     also = {r["org_id"]: r["n"] for r in conn.execute("SELECT org_id, COUNT(*) n FROM seat_orgs GROUP BY org_id")}
     out = [{"id": r["id"], "name": r["name"], "color": r["color"], "spaces": r["spaces"], "also": also.get(r["id"], 0),
             "office": r["office"] or "", "org": r["org"] or r["name"], "tag": r["tag"] or "",
+            "bureau": r["bureau"] if "bureau" in r.keys() else "", "directorate": r["dir"] if "dir" in r.keys() else "",
+            "ofc": r["ofc"] if "ofc" in r.keys() else "",
             "label": f"{r['org'] or r['name']} · {r['tag']}" if r["tag"] else (r["org"] or r["name"])} for r in rows]
     if with_managers:
         users = conn.execute("SELECT id, username, first_name, last_name, manages_orgs FROM users "
@@ -1288,7 +1297,7 @@ class Handler(SimpleHTTPRequestHandler):
             elif fid and fid != user["id"]:
                 allowed = {r["id"]: r for r in bookable_people(conn, user)}
                 if fid not in allowed:
-                    raise ApiError(403, "You can only book for members of the organizations you manage.")
+                    raise ApiError(403, "You can only book for members of the divisions you manage.")
                 target, booker = allowed[fid], user
             # the person it's for: their membership and limits apply, unless an admin is booking
             end = str(payload.get("end", "")).strip()
@@ -1352,7 +1361,7 @@ class Handler(SimpleHTTPRequestHandler):
         when = f"{t12(b0['start_min'])}–{t12(bl['end_min'])}" + (" (next day)" if len(parts) > 1 else "")
         who = "Your" if booker is None else f"{target['first_name']}'s"
         n = len(free)
-        msg = (f"{who} organization ({own['name']}) has {n} cube{'s' if n != 1 else ''} free for {when}: "
+        msg = (f"{who} division ({own['name']}) has {n} cube{'s' if n != 1 else ''} free for {when}: "
                f"{', '.join(dn(x) for x in free)}. ")
         msg += ("Please book one of those first." if not overridable else "Book one of those, or confirm to book this one anyway.")
         raise ApiError(409, msg, own_org_free=[dn(x) for x in free], own_org_ids=free, own_org=own["name"],
@@ -1517,7 +1526,7 @@ class Handler(SimpleHTTPRequestHandler):
             raise ApiError(400, "Status must be shared, assigned or out_of_service.")
         if "org_id" in p and p["org_id"]:
             if not conn.execute("SELECT 1 FROM organizations WHERE id=?", (p["org_id"],)).fetchone():
-                raise ApiError(400, "Unknown organization.")
+                raise ApiError(400, "Unknown division.")
         today = today_local().isoformat()
         plan, conflicts = [], 0
         for sid in ids:
@@ -1582,14 +1591,20 @@ class Handler(SimpleHTTPRequestHandler):
     def admin_save_org(self, oid, p):
         clean = lambda k, n: re.sub(r"\s+", " ", str(p.get(k, "")).strip())[:n]
         office, org, tag = clean("office", 40), clean("org", 30), clean("tag", 30)
+        # bureau / directorate / office given separately: the path DT/EI/NT is built from them
+        levels = [clean("bureau", 20), clean("directorate", 20), clean("ofc", 20)]
+        if any(k in p for k in ("bureau", "directorate", "ofc")):
+            if any("/" in x for x in levels):
+                raise ApiError(400, "Bureau, directorate and office can't contain a slash.")
+            office = "/".join(x for x in levels if x)
         if org and ("-" in org or "–" in org):
-            raise ApiError(400, "An organization code can't contain a dash.")
+            raise ApiError(400, "A division code can't contain a dash.")
         name = leaf_name(org, tag) if org else str(p.get("name", "")).strip()[:40]
         color = str(p.get("color", "#3f72c0")).strip()
         if tag and not org:
-            raise ApiError(400, "Choose the organization this tag belongs to.")
+            raise ApiError(400, "Choose the division this team belongs to.")
         if not name:
-            raise ApiError(400, "Enter an organization name.")
+            raise ApiError(400, "Enter a division name.")
         if not HEX_RE.match(color):
             raise ApiError(400, "Pick a color.")
         with _db_lock, db() as conn:
@@ -1601,14 +1616,17 @@ class Handler(SimpleHTTPRequestHandler):
             if oid:
                 old = conn.execute("SELECT * FROM organizations WHERE id=?", (oid,)).fetchone()
                 if not old:
-                    raise ApiError(404, "Organization not found.")
-                conn.execute("UPDATE organizations SET color=?, office=?, org=?, tag=? WHERE id=?", (color, office, org, tag, oid))
+                    raise ApiError(404, "Division not found.")
+                lv = [x for x in office.split("/")] + ["", "", ""]
+                conn.execute("UPDATE organizations SET color=?, office=?, org=?, tag=?, bureau=?, dir=?, ofc=? WHERE id=?",
+                             (color, office, org, tag, lv[0], lv[1], "/".join(x for x in lv[2:] if x), oid))
                 rename_org_row(conn, oid, old["name"], name)
                 # renaming an organization or moving it to another directorate carries its tags along
                 old_org = old["org"] or old["name"]
                 if not old["tag"] and not tag and (old_org != org or (old["office"] or "") != office):
                     for t in conn.execute("SELECT * FROM organizations WHERE org=? COLLATE NOCASE AND tag<>'' AND id<>?", (old_org, oid)).fetchall():
-                        conn.execute("UPDATE organizations SET org=?, office=? WHERE id=?", (org, office, t["id"]))
+                        conn.execute("UPDATE organizations SET org=?, office=?, bureau=?, dir=?, ofc=? WHERE id=?",
+                                     (org, office, lv[0], lv[1], "/".join(x for x in lv[2:] if x), t["id"]))
                         rename_org_row(conn, t["id"], t["name"], leaf_name(org, t["tag"]))
             else:
                 oid = uuid.uuid4().hex[:12]
@@ -1619,10 +1637,12 @@ class Handler(SimpleHTTPRequestHandler):
                         office, org = office or base["office"], base["org"] or org
                         name = leaf_name(org, tag)
                     elif not conn.execute("SELECT 1 FROM organizations WHERE name=? COLLATE NOCASE", (org,)).fetchone():
-                        conn.execute("INSERT INTO organizations (id, name, color, sort, office, org, tag) VALUES (?,?,?,?,?,?,?)",
-                                     (uuid.uuid4().hex[:12], org, "#475569", n, office, org, ""))
-                conn.execute("INSERT INTO organizations (id, name, color, sort, office, org, tag) VALUES (?,?,?,?,?,?,?)",
-                             (oid, name, color, n + 1, office, org, tag))
+                        lv = [x for x in office.split("/")] + ["", "", ""]
+                        conn.execute("INSERT INTO organizations (id, name, color, sort, office, org, tag, bureau, dir, ofc) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                                     (uuid.uuid4().hex[:12], org, "#475569", n, office, org, "", lv[0], lv[1], "/".join(x for x in lv[2:] if x)))
+                lv = [x for x in office.split("/")] + ["", "", ""]
+                conn.execute("INSERT INTO organizations (id, name, color, sort, office, org, tag, bureau, dir, ofc) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                             (oid, name, color, n + 1, office, org, tag, lv[0], lv[1], "/".join(x for x in lv[2:] if x)))
             orgs = org_list(conn)
         self.send_json(200, {"id": oid, "organizations": orgs})
 
@@ -1855,7 +1875,7 @@ class Handler(SimpleHTTPRequestHandler):
         ids = {str(i) for i in ids}
         with _db_lock, db() as conn:
             if not conn.execute("SELECT 1 FROM organizations WHERE id=?", (oid,)).fetchone():
-                raise ApiError(404, "Organization not found.")
+                raise ApiError(404, "Division not found.")
             users = conn.execute("SELECT id, manages_orgs FROM users").fetchall()
             known = {u["id"] for u in users}
             if ids - known:
@@ -1872,7 +1892,7 @@ class Handler(SimpleHTTPRequestHandler):
         ids = [str(x) for x in (p.get("seat_ids") or [])][:2000]
         with _db_lock, db() as conn:
             if not conn.execute("SELECT 1 FROM organizations WHERE id=?", (oid,)).fetchone():
-                raise ApiError(404, "Organization not found.")
+                raise ApiError(404, "Division not found.")
             conn.execute("DELETE FROM seat_orgs WHERE org_id=?", (oid,))
             for sid in ids:
                 sid = canon_seat(conn, sid)
@@ -1885,7 +1905,7 @@ class Handler(SimpleHTTPRequestHandler):
         with _db_lock, db() as conn:
             n = conn.execute("UPDATE seats SET org_id=NULL WHERE org_id=?", (oid,)).rowcount
             if not conn.execute("DELETE FROM organizations WHERE id=?", (oid,)).rowcount:
-                raise ApiError(404, "Organization not found.")
+                raise ApiError(404, "Division not found.")
             conn.execute("DELETE FROM seat_orgs WHERE org_id=?", (oid,))
             for u in conn.execute("SELECT id, extra_orgs FROM users WHERE extra_orgs LIKE ?", (f'%"{oid}"%',)).fetchall():
                 conn.execute("UPDATE users SET extra_orgs=? WHERE id=?",
@@ -2122,7 +2142,7 @@ class Handler(SimpleHTTPRequestHandler):
         start, end, rows = self._admin_query(q)
         buf = io.StringIO()
         w = csv.writer(buf)
-        w.writerow(["Date", "Location", "Floor", "Space", "Start", "End", "Hours", "Name", "Username", "Organization", "Guest", "Contact", "Booked by", "Notes", "Booked at"])
+        w.writerow(["Date", "Location", "Floor", "Space", "Start", "End", "Hours", "Name", "Username", "Division", "Guest", "Contact", "Booked by", "Notes", "Booked at"])
         with db() as conn:
             where = {r["sid"]: (r["loc"] or "", r["floor"] or "", r["num"] or dn(r["sid"])) for r in conn.execute(
                 "SELECT s.id sid, s.number num, f.name floor, l.name loc FROM seats s "
