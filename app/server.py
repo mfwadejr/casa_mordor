@@ -190,6 +190,8 @@ def init_db():
                 m = re.match(r"^([A-Za-z]{2,5})[-–](.+)$", o["name"])
                 if m:
                     conn.execute("UPDATE organizations SET grp=? WHERE id=?", (m.group(1).upper(), o["id"]))
+        # organizations that may also book a space, besides the one it belongs to (a fallback for when theirs are full)
+        conn.execute("CREATE TABLE IF NOT EXISTS seat_orgs (seat_id TEXT NOT NULL, org_id TEXT NOT NULL, PRIMARY KEY (seat_id, org_id))")
         ocols = {r["name"] for r in conn.execute("PRAGMA table_info(organizations)")}
         for col in ("office", "org", "tag"):   # directorate (DT/EI/NT) › organization (NO) › tag (Tools)
             if col not in ocols:
@@ -553,6 +555,7 @@ def seat_dict(r):
         "id": r["id"], "type": r["type"], "status": r["status"],
         "assigned_to": r["assigned_to"] or "", "note": r["note"] or "",
         "org_id": r["org_id"] if "org_id" in r.keys() else None,
+        "also_orgs": [x for x in (r["also_orgs"] or "").split(",") if x] if "also_orgs" in r.keys() else [],
         "assigned_user_id": (r["assigned_user_id"] if "assigned_user_id" in r.keys() else None) or None,
         "floor_id": r["floor_id"] if "floor_id" in r.keys() else None,
         "number": (r["number"] if "number" in r.keys() else None) or dn(r["id"]),
@@ -598,6 +601,18 @@ def extra_org_ids(r):
         return [str(x) for x in v if isinstance(x, str)]
     except (ValueError, TypeError):
         return []
+
+
+def member_org_ids(conn, user):
+    """Organization rows a person counts as a member of: their own, any an administrator added
+    ("Can also book for"), and - for someone in a tag such as NO · Tools - the organization itself (NO)."""
+    ids = set(extra_org_ids(user))
+    own = conn.execute("SELECT id, org FROM organizations WHERE name=? COLLATE NOCASE", ((user["org"] or "").strip(),)).fetchone()
+    if own:
+        ids.add(own["id"])
+        for r in conn.execute("SELECT id FROM organizations WHERE org=? COLLATE NOCASE AND tag=''", (own["org"] or "",)):
+            ids.add(r["id"])
+    return ids
 
 
 def managed_org_ids(r):
@@ -813,7 +828,8 @@ def org_list(conn, with_managers=False):
         "SELECT o.*, (SELECT COUNT(*) FROM seats s WHERE s.org_id=o.id) AS spaces "
         "FROM organizations o ORDER BY o.office='' , o.office COLLATE NOCASE, COALESCE(NULLIF(o.org,''), o.name) COLLATE NOCASE, "
         "o.tag<>'', o.tag COLLATE NOCASE").fetchall()
-    out = [{"id": r["id"], "name": r["name"], "color": r["color"], "spaces": r["spaces"],
+    also = {r["org_id"]: r["n"] for r in conn.execute("SELECT org_id, COUNT(*) n FROM seat_orgs GROUP BY org_id")}
+    out = [{"id": r["id"], "name": r["name"], "color": r["color"], "spaces": r["spaces"], "also": also.get(r["id"], 0),
             "office": r["office"] or "", "org": r["org"] or r["name"], "tag": r["tag"] or "",
             "label": f"{r['org'] or r['name']} · {r['tag']}" if r["tag"] else (r["org"] or r["name"])} for r in rows]
     if with_managers:
@@ -945,10 +961,12 @@ def validate_booking(conn, p, user, by_admin=False, total_minutes=None, continua
     d = parse_day(p.get("date", ""))
     if seat["org_id"]:
         org = conn.execute("SELECT name FROM organizations WHERE id=?", (seat["org_id"],)).fetchone()
-        # membership comes from the person's account organization (set at sign-up or by an admin),
-        # plus any additional organizations an administrator has granted them
-        member = bool(org) and ((user["org"] or "").lower() == org["name"].lower()
-                                or seat["org_id"] in extra_org_ids(user))
+        # members: the space's own organization (and, for a plain organization like NO, all of its tags),
+        # plus any organizations an administrator lets book this space too; a guest has only their own
+        bookers = {seat["org_id"]} | {r["org_id"] for r in conn.execute("SELECT org_id FROM seat_orgs WHERE seat_id=?", (seat_id,))}
+        mine = ({r["id"] for r in conn.execute("SELECT id FROM organizations WHERE name=? COLLATE NOCASE", (user["org"],))}
+                if isinstance(user, dict) else member_org_ids(conn, user))
+        member = bool(org) and bool(bookers & mine)
         if org and not member:
             if cfg["restrict_org_spaces"] and not elevated:
                 raise ApiError(400, f"{dn(seat_id)} is reserved for {org['name']}. "
@@ -1138,6 +1156,9 @@ class Handler(SimpleHTTPRequestHandler):
                     return self.admin_save_floor(m.group(1), self.read_json())
                 if m and method == "DELETE":
                     return self.admin_delete_floor(m.group(1))
+                m = re.fullmatch(r"/api/admin/orgs/([0-9a-f]{12})/also", path)
+                if method == "PUT" and m:
+                    return self.admin_org_also(m.group(1), self.read_json())
                 m = re.fullmatch(r"/api/admin/orgs/([0-9a-f]{12})/managers", path)
                 if method == "PUT" and m:
                     return self.admin_org_managers(m.group(1), self.read_json())
@@ -1195,7 +1216,8 @@ class Handler(SimpleHTTPRequestHandler):
                 "settings": {"site_name": cfg["site_name"], "allow_self_registration": cfg["allow_self_registration"]}})
         with db() as conn:
             cfg = get_settings(conn)
-            seats = [seat_dict(r) for r in conn.execute("SELECT * FROM seats ORDER BY sort")]
+            seats = [seat_dict(r) for r in conn.execute(
+                "SELECT s.*, (SELECT group_concat(org_id) FROM seat_orgs WHERE seat_id=s.id) AS also_orgs FROM seats s ORDER BY s.sort")]
             orgs = org_list(conn, with_managers=True)
             locations = location_list(conn)
             for l in locations:   # each building's effective rules, plus its own "today"/"now"
@@ -1845,11 +1867,26 @@ class Handler(SimpleHTTPRequestHandler):
                     conn.execute("UPDATE users SET manages_orgs=? WHERE id=?", (json.dumps(new), u["id"]))
         self.send_json(200, {"managers": len(ids)})
 
+    def admin_org_also(self, oid, p):
+        """Replace the spaces an organization can book besides its own."""
+        ids = [str(x) for x in (p.get("seat_ids") or [])][:2000]
+        with _db_lock, db() as conn:
+            if not conn.execute("SELECT 1 FROM organizations WHERE id=?", (oid,)).fetchone():
+                raise ApiError(404, "Organization not found.")
+            conn.execute("DELETE FROM seat_orgs WHERE org_id=?", (oid,))
+            for sid in ids:
+                sid = canon_seat(conn, sid)
+                if conn.execute("SELECT 1 FROM seats WHERE id=? AND COALESCE(org_id,'')<>?", (sid, oid)).fetchone():
+                    conn.execute("INSERT OR IGNORE INTO seat_orgs VALUES (?,?)", (sid, oid))
+            orgs = org_list(conn)
+        self.send_json(200, {"organizations": orgs})
+
     def admin_delete_org(self, oid):
         with _db_lock, db() as conn:
             n = conn.execute("UPDATE seats SET org_id=NULL WHERE org_id=?", (oid,)).rowcount
             if not conn.execute("DELETE FROM organizations WHERE id=?", (oid,)).rowcount:
                 raise ApiError(404, "Organization not found.")
+            conn.execute("DELETE FROM seat_orgs WHERE org_id=?", (oid,))
             for u in conn.execute("SELECT id, extra_orgs FROM users WHERE extra_orgs LIKE ?", (f'%"{oid}"%',)).fetchall():
                 conn.execute("UPDATE users SET extra_orgs=? WHERE id=?",
                              (json.dumps([x for x in extra_org_ids(u) if x != oid]), u["id"]))
