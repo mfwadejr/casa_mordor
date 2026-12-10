@@ -358,7 +358,7 @@
     // U-shape: the number sits below the chair, on the open floor of the cube
     g.dataset.ty = ty; g.dataset.tyb = tyB; g.dataset.cx = cx; g.dataset.maxw = w - 28;
     const t1 = el("text", { class: "sid", x: cx, y: ty, "text-anchor": "middle" }, g); t1.textContent = s.label ?? dn(s.id);
-    // ★ = their division's space (priority), 🔒 = not bookable for them; sits just right of the number
+    // 🔒 = not bookable for them; sits just right of the number
     const mk = el("g", { class: "acc-mark", style: "display:none" }, g);
     el("circle", { r: 8.5 }, mk);
     el("text", { "text-anchor": "middle", y: 3.8 }, mk);
@@ -487,7 +487,7 @@
     if (ahead > n) return out("locked", "Not available yet", `${org.name} members get first pick. ${They} can book it from ${fmtDate(addDays(date, -n), { weekday: "short", month: "short", day: "numeric" })}.`);
     return out("open", you ? "You can book this cube" : `${name} can book this cube`, `It belongs to ${org.name}, but it's open to others this close to the day.`);
   }
-  // paint ★ / 🔒 and the hover reason on one plan's seats
+  // paint 🔒 and the hover reason on one plan's seats
   function paintAccess(svg, person, date, viewer = state.user) {
     for (const g of svg.querySelectorAll(".seat[data-id]")) {
       const s = { id: g.dataset.id };
@@ -497,16 +497,14 @@
       const seat = state.seats[s.id], mine = person && seat?.status === "assigned" && seat.assigned_user_id === person.id;
       if (a) g.classList.add("acc-" + a.k);
       else if (person && seat) g.classList.add(mine ? "acc-mine" : "acc-na");
-      if (mk) { mk.style.display = (a && a.k !== "open") || mine ? "" : "none"; mk.querySelector("text").textContent = a?.k === "yours" || mine ? "★" : a?.k === "locked" ? "🔒" : ""; }
+      if (mk) { mk.style.display = a?.k === "locked" ? "" : "none"; mk.querySelector("text").textContent = a?.k === "locked" ? "🔒" : ""; }
       if (mine) g.classList.add("acc-yours-desk");
       g.dataset.acc = a ? a.why : "";
     }
   }
   const showAccessFor = () => (state.user ? bookingFor() : null);
   // no "can book" item: an unmarked cube is bookable, and green already means Available
-  const accessLegendHtml = (who) => `<li class="acc-k"><span class="acc-sw yours">★</span>${who.id === state.user.id ? "Your" : "Their"} division</li><li class="acc-k"><span class="acc-sw locked">🔒</span>Faded = can't book</li>${who.id !== state.user.id ? `<li class="acc-for">Showing for <b>${esc(who.name)}</b></li>` : ""}`;
-  // ★ beside the cube number in the roster when it's their division's space (doesn't depend on the date)
-  const rosterStar = (id) => access(showAccessFor(), id)?.k === "yours" ? `<span class="rstar" title="${showAccessFor()?.id === state.user?.id ? "Your" : "Their"} division's space (priority)">★</span>` : "";
+  const accessLegendHtml = (who) => `<li class="acc-k"><span class="acc-sw locked">🔒</span>Faded = can't book</li>${who.id !== state.user.id ? `<li class="acc-for">Showing for <b>${esc(who.name)}</b></li>` : ""}`;
 
   function renderPlan() {
     paintLegendWindow();
@@ -717,7 +715,7 @@
   function rowHead(id, cls = "rowh") {
     const seat = state.seats[id] || {}, org = state.orgById[seat.org_id];
     const sub = seat.status === "assigned" ? "Assigned" : seat.status === "out_of_service" ? "Out of service" : org ? esc(org.label) : typeLabel(id);
-    return `<td class="${cls} st-${seat.status}">${org ? `<i class="org-dot" style="background:${org.color}"></i>` : ""}${dn(id)}${rosterStar(id)}<small>${sub}</small></td>`;
+    return `<td class="${cls} st-${seat.status}">${org ? `<i class="org-dot" style="background:${org.color}"></i>` : ""}${dn(id)}<small>${sub}</small></td>`;
   }
   // a booking bar: full name, shortened to username / initials after layout if it doesn't fit
   function barHtml(r, open, span, st) {
@@ -806,7 +804,7 @@
         const list = seatBookings(id), st = dayStatus(list), acc = access(showAccessFor(), id), locked = acc?.k === "locked";
         track = `<div class="g-track ${st}${locked ? " locked" : ""}" style="--hours:${hours}" ${locked ? `title="${esc("🔒 " + acc.why)}"` : ""}>${list.map((r) => barHtml(r, open, span, st)).join("")}${locked && !list.length ? `<span class="mlabel lock-lbl">🔒 ${esc(acc.head)}</span>` : ""}</div>`;
       }
-      html += `<div class="g-row ${orgDim(id) ? "dim" : ""}"><div class="g-name">${org ? `<i class="org-dot" style="background:${org.color}"></i>` : ""}${dn(id)}${rosterStar(id)}<small>${sub}</small></div>${track}</div>`;
+      html += `<div class="g-row ${orgDim(id) ? "dim" : ""}"><div class="g-name">${org ? `<i class="org-dot" style="background:${org.color}"></i>` : ""}${dn(id)}<small>${sub}</small></div>${track}</div>`;
     }
     box.innerHTML = html;
     fitBarLabels(box);
@@ -2134,7 +2132,7 @@
               <div class="lbl">What ${esc(u.first_name)} can book${(() => { const f = previewFloor(); return f ? ` · ${esc(floorLabel(f))}` : ""; })()} <span class="opt">(updates as you change things)</span></div>
               <div class="seg sm" id="euWhen"><button type="button" data-d="0" class="on">Today</button><button type="button" data-d="1">Tomorrow</button><button type="button" data-d="7">In a week</button></div>
               <svg id="euPlan" class="eu-plan" role="img" aria-label="Floor plan preview"></svg>
-              <ul class="legend eu-legend"><li><span class="acc-sw yours">★</span>Their division</li><li><span class="acc-sw locked">🔒</span>Faded = can't book</li></ul>
+              <ul class="legend eu-legend"><li><span class="acc-sw locked">🔒</span>Faded = can't book</li></ul>
               <p class="hint" id="euPrevNote"></p>
             </div>
             <button type="submit" hidden></button></form>`;
@@ -2564,7 +2562,7 @@
     note.hidden = false;
     note.className = "org-note acc-" + a.k;
     const dot = org ? `<i class="org-dot" style="background:${org.color}"></i>` : "";
-    note.innerHTML = `<b>${a.k === "yours" ? "★" : a.k === "locked" ? "🔒" : "✓"} ${esc(a.head)}</b>${a.detail ? `<span>${dot}${esc(a.detail)}</span>` : ""}`;
+    note.innerHTML = `<b>${a.k === "locked" ? "🔒" : "✓"} ${esc(a.head)}</b>${a.detail ? `<span>${dot}${esc(a.detail)}</span>` : ""}`;
   }
   function selectSeat(id) {
     if (!state.bookable.has(id)) return;
@@ -2729,7 +2727,7 @@
       if (!g) { tip.hidden = true; return; }
       const id = g.dataset.id, seat = state.seats[id];
       if (!seat || seat.status === "assigned") tip.innerHTML = seat?.assigned_user_id && seat.assigned_user_id === showAccessFor()?.id
-        ? `<b>${dn(id)}</b><br><span class="tip-acc yours">★ Assigned to ${showAccessFor().id === state.user.id ? "you" : esc(seat.assigned_to)}</span>`
+        ? `<b>${dn(id)}</b><br><span class="tip-acc yours">Assigned to ${showAccessFor().id === state.user.id ? "you" : esc(seat.assigned_to)}</span>`
         : `<b>${dn(id)}</b><br>Assigned${seat?.assigned_to ? " to " + esc(seat.assigned_to) : " · person not named yet"} · not bookable`;
       else if (seat.status === "out_of_service") tip.innerHTML = `<b>${dn(id)}</b><br>Out of service${seat.note ? " · " + esc(seat.note) : ""}`;
       else {
@@ -2739,7 +2737,7 @@
         const sched = list.length ? list.map((r) => `${fmt12(r.start)}–${fmt12(r.end)} · ${esc(r.name)}${r.guest ? " (guest)" : ""}`).join("<br>") : "No bookings yet";
         tip.innerHTML = `<div class="tip-h"><b>${dn(id)}</b> · ${esc(seat.label)}${org ? ` <span class="tip-org" style="--c:${org.color}">${esc(orgPath(org))}</span>` : ""}</div>` +
           ((seat.also_orgs || []).length ? `<div class="tip-also">Also bookable by ${seat.also_orgs.map((x) => state.orgById[x]?.label).filter(Boolean).map(esc).join(", ")}</div>` : "") +
-          (a ? `<div class="tip-acc ${a.k}"><b>${a.k === "yours" ? "★" : a.k === "locked" ? "🔒" : "✓"} ${esc(a.head)}</b>${a.detail ? `<span>${esc(a.detail)}</span>` : ""}</div>` : "") +
+          (a ? `<div class="tip-acc ${a.k}"><b>${a.k === "locked" ? "🔒" : "✓"} ${esc(a.head)}</b>${a.detail ? `<span>${esc(a.detail)}</span>` : ""}</div>` : "") +
           `<div class="tip-sched${a?.k === "locked" ? " muted" : ""}"><span class="tip-lbl">${fmtDate(state.date, { weekday: "short", month: "short", day: "numeric" })}</span>${sched}</div>` +
           `<div class="tip-foot">${a?.k === "locked" ? "Click for details" : "Click to reserve"}</div>`;
       }

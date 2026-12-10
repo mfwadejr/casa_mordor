@@ -651,7 +651,6 @@ body.modal-open { overflow: hidden; }
 .eu-preview .lbl, .eu-preview .opt { text-transform: none; letter-spacing: 0; }
 
 /* roster: ★ their organization, 🔒 can't book that day */
-.rstar { color: #c48a00; font-size: 11px; margin-left: 3px; vertical-align: 1px; }
 .mcell.locked { opacity: .45; cursor: not-allowed; background-image: repeating-linear-gradient(135deg, transparent 0 6px, rgba(120,130,150,.08) 6px 12px); position: relative; }
 .mcell .lock-ic { position: absolute; inset: 0; display: grid; place-items: center; font-size: 11px; opacity: .8; }
 .g-track.locked { opacity: .5; background-image: repeating-linear-gradient(135deg, transparent 0 6px, rgba(120,130,150,.08) 6px 12px); }
