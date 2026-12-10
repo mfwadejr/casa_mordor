@@ -2583,6 +2583,42 @@
   }
   async function reloadConfig() { applyConfig(await api("/api/config")); }
 
+  // ----- keep the page current without a manual reload -----
+  // Every minute while the tab is visible: new bookings from other people. When the tab comes back
+  // (another tab, the Mac woke up, the network came back): settings and spaces too, and a new day
+  // moves "today" forward. Nothing refreshes while someone is typing, a dialog is open or there are unsaved edits.
+  const sync = { last: Date.now(), full: Date.now(), busy: false };
+  const midEdit = () => !$("modal").hidden || !$("infoModal").hidden || !$("ed").hidden
+    || !!document.querySelector("#spacesTbl tr.dirty, #orgTbl tr.dirty")
+    || !!document.activeElement?.closest?.("input:not([type=checkbox]):not([type=radio]), textarea, select");
+  async function liveSync(full = false) {
+    if (sync.busy || !state.user || document.hidden || midEdit()) return;
+    sync.busy = true;
+    try {
+      const wasToday = state.date === state.cfg?.today;
+      if (full) { await reloadConfig(); sync.full = Date.now(); }
+      // the day changed while the page was open: follow today forward instead of showing yesterday
+      if (wasToday && state.cfg.today !== state.date) { state.date = state.cfg.today; $("viewDate").value = $("fDate").value = state.date; }
+      else if (state.date < state.cfg.today) { state.date = state.cfg.today; $("viewDate").value = $("fDate").value = state.date; }
+      await refresh();
+      if (full && state.view === "admin" && state.adminSec === "spaces") renderSpaces();
+      sync.last = Date.now();
+      // a newer version was published: offer a reload (the page keeps working meanwhile)
+      const h = await fetch("/api/health").then((r) => r.json()).catch(() => null);
+      if (h?.version && state.bootVer && h.version !== state.bootVer && h.version !== "dev") $("newVer").hidden = false;
+    } catch { /* offline or signed out: try again next time */ }
+    finally { sync.busy = false; }
+  }
+  function wireLiveSync() {
+    setInterval(() => liveSync(Date.now() - sync.full > 10 * 60000), 60000);
+    const back = () => { if (Date.now() - sync.last > 20000) liveSync(Date.now() - sync.full > 60000); };
+    document.addEventListener("visibilitychange", () => { if (!document.hidden) back(); });
+    window.addEventListener("focus", back);
+    window.addEventListener("online", () => liveSync(true));
+    window.addEventListener("pageshow", (e) => { if (e.persisted) liveSync(true); });   // back/forward cache
+    $("newVerReload").addEventListener("click", () => location.reload());
+  }
+
   async function refresh() {
     const { reservations } = await api(`/api/reservations?date=${state.date}`);
     state.reservations = reservations;
@@ -2989,7 +3025,8 @@
     $("upPw").addEventListener("click", () => { pop(false); openPwModal(false); });
     $("upOut").addEventListener("click", () => { pop(false); signOut(); });
     // which version of the app is running (shown at the bottom of the user menu)
-    fetch("/api/health").then((r) => r.json()).then((h) => { $("upVer").textContent = h.version && h.version !== "dev" ? `Version ${h.version}` : "Version: development copy"; }).catch(() => {});
+    fetch("/api/health").then((r) => r.json()).then((h) => { state.bootVer = h.version; $("upVer").textContent = h.version && h.version !== "dev" ? `Version ${h.version}` : "Version: development copy"; }).catch(() => {});
+    wireLiveSync();
     document.addEventListener("click", (e) => {
       const c = e.target.closest("[data-copy]"); if (!c) return;
       try { navigator.clipboard.writeText(c.dataset.copy); c.textContent = "Copied"; } catch { /* ignore */ }

@@ -1045,3 +1045,7 @@ svg[data-wide="1"] .seat .org-dot { r: 7.5; }
 .seat .org-sq { transform-box: fill-box; transform-origin: center; transform: scale(1.15); }
 /* offices: name along the top, desks inside */
 .p-room-label.office-lbl { font-weight: 700; fill: #6f7b8c; }
+/* "a newer version is available" bar */
+.new-ver { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); z-index: 90; background: var(--navy); color: #fff; padding: 9px 10px 9px 16px; border-radius: 10px; font-size: 13px; display: flex; align-items: center; gap: 12px; box-shadow: 0 6px 20px rgba(20,35,60,.25); }
+.new-ver[hidden] { display: none; }
+.new-ver button { font: inherit; font-weight: 700; background: #fff; color: var(--navy); border: 0; border-radius: 7px; padding: 5px 12px; cursor: pointer; }
