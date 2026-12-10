@@ -1895,6 +1895,8 @@ class Handler(SimpleHTTPRequestHandler):
                     sid = it.get("seat_id") if it.get("seat_id") in existing else None
                     c.update(number=number, desk=it.get("desk") if it.get("desk") in ("top", "bottom", "left", "right") else "top",
                              ret=it.get("ret") if it.get("ret") in ("left", "right", "both", "top", "bottom") else "right", seat_id=sid)
+                    if isinstance(it.get("room"), str) and it["room"].strip():   # a desk inside an office
+                        c["room"] = it["room"].strip()[:24]
                 else:
                     c["label"] = str(it.get("label", "")).strip()[:40]
                     if it["type"] == "room" and str(it.get("sub", "")).strip():
@@ -1904,6 +1906,15 @@ class Handler(SimpleHTTPRequestHandler):
                             c["poly"] = [[num(pt[0]), num(pt[1])] for pt in it["poly"]]
                         except (TypeError, ValueError, IndexError):
                             raise ApiError(400, "Invalid room shape.")
+                    if it["type"] == "room":   # an office: its desks are cubes linked by rid; the office itself is never booked
+                        try:
+                            desks = max(0, min(8, int(it.get("desks") or 0)))
+                        except (TypeError, ValueError):
+                            desks = 0
+                        if desks:
+                            c["desks"] = desks
+                            c["rid"] = str(it.get("rid") or "")[:24]
+                            it = {**it, "bookable": False}
                     if it["type"] == "room" and it.get("bookable"):   # a meeting room people can reserve
                         if not c["label"]:
                             raise ApiError(400, "A bookable room needs a name.")

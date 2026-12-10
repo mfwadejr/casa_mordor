@@ -54,7 +54,16 @@
   // a cube's number as people see it (unique per floor; the same number can exist on other floors/sites)
   const dn = (id) => state.seats?.[id]?.number || String(id || "").replace(/^T/, "");
   const isRoom = (id) => state.seats?.[id]?.type === "room";
-  const typeLabel = (id) => (isRoom(id) ? "Conference room" : "Workstation");
+  const typeLabel = (id) => (isRoom(id) ? "Conference room" : officeDesk(id) ? "Office desk" : "Workstation");
+  // seat ids of desks inside offices (cubes linked to a room), rebuilt when the floors change
+  let _odKey = null, _od = new Set();
+  function officeDesk(id) {
+    if (_odKey !== state.locations) {
+      _odKey = state.locations; _od = new Set();
+      for (const l of state.locations || []) for (const f of l.floors || []) for (const i of f.layout?.items || []) if (i.type === "cube" && i.room && i.seat_id) _od.add(i.seat_id);
+    }
+    return _od.has(id);
+  }
   // ----- locations & floors -----
   const allFloors = () => state.locations.flatMap((l) => l.floors.map((f) => ({ ...f, location: l })));
   const floorById = (id) => allFloors().find((f) => f.id === id);
@@ -220,7 +229,8 @@
     if (!f) return [];
     if (f.plan === "builtin") return PLAN_SPACES;
     return (f.layout?.items || []).filter((i) => (i.type === "cube" || (i.type === "room" && i.bookable)) && i.seat_id)
-      .map((i) => ({ id: i.seat_id, x: i.x, y: i.y, w: i.w, h: i.h, desk: i.desk, ret: i.ret, kind: i.type === "room" ? "room" : "cube", name: i.label, sub: i.sub }));
+      .map((i) => ({ id: i.seat_id, x: i.x, y: i.y, w: i.w, h: i.h, desk: i.desk, ret: i.ret, kind: i.type === "room" ? "room" : "cube", name: i.label, sub: i.sub,
+                     ...(i.room && /-\d+$/.test(i.number || "") ? { label: deskShort(i.number, true) } : {}) }));
   }
   // the floor shown in a user's "what they can book" preview: the floor in view, else any floor with a plan
   const previewFloor = () => (isDrawn() ? curFloor() : allFloors().find((f) => isDrawn(f))) || null;
@@ -250,7 +260,7 @@
     for (const it of L.items || []) if (!(cubeLayer && it.type === "room" && it.bookable && it.seat_id)) drawContext(ctx, it);
     const layer = el("g", { class: "seatLayer" }, svg);
     if (cubeLayer) for (const it of (L.items || []).filter((i) => i.type === "cube" || (i.type === "room" && i.bookable && i.seat_id)))
-      drawSpace(layer, { id: it.seat_id || it._tmp, x: it.x, y: it.y, w: it.w, h: it.h, desk: it.desk, ret: it.ret, label: it.seat_id ? undefined : it.number,
+      drawSpace(layer, { id: it.seat_id || it._tmp, x: it.x, y: it.y, w: it.w, h: it.h, desk: it.desk, ret: it.ret, label: it.seat_id ? (it.room && /-\d+$/.test(it.number || "") ? deskShort(it.number, true) : undefined) : it.number,
                          kind: it.type === "room" ? "room" : "cube", name: it.label, sub: it.sub });
     shell("fill:none;pointer-events:none");
     svg.dataset.prefix = P;
@@ -264,7 +274,7 @@
       if (Array.isArray(it.poly) && it.poly.length > 2)
         el("polygon", { class: "p-room" + (it.bookable ? " bookable" : ""), points: it.poly.map(([px, py]) => `${it.x + px},${it.y + py}`).join(" ") }, g);
       else el("rect", { class: "p-room" + (it.bookable ? " bookable" : ""), x: it.x, y: it.y, width: it.w, height: it.h }, g);
-      if (it.label) roomLabel(g, it);
+      if (it.label) +it.desks ? officeLabel(g, it) : roomLabel(g, it);
       if (it.bookable) { const t = el("text", { class: "p-room-tag", x: it.x + it.w - 10, y: it.y + 20, "text-anchor": "end" }, g); t.textContent = "BOOKABLE"; }
     } else if (it.type === "corridor") {
       el("rect", { class: "p-corridor", x: it.x, y: it.y, width: it.w, height: it.h }, g);
@@ -275,6 +285,12 @@
       roomLabel(g, it);
     }
     return g;
+  }
+  // an office's name and description on one line along its top, above the desks
+  function officeLabel(g, it) {
+    const base = g.ownerSVGElement?.dataset.wide === "1" ? 18 : 12;
+    const t = el("text", { class: "p-room-label office-lbl", x: it.x + 8, y: it.y + 18, style: `font-size:${base}px` }, g);
+    t.textContent = it.label + (it.sub ? ` · ${it.sub}` : "");
   }
   // a room's name, shrunk to fit small rooms (lifts, closets)
   function roomLabel(g, it) {
@@ -1146,7 +1162,7 @@
     const ctx = svg.querySelector(".ctxLayer"), seats = svg.querySelector(".seatLayer");
     for (const it of L.items) {
       if (it.type === "cube") {
-        drawSpace(seats, { id: it._k, x: it.x, y: it.y, w: it.w, h: it.h, desk: it.desk, ret: it.ret, label: it.number || "?" });
+        drawSpace(seats, { id: it._k, x: it.x, y: it.y, w: it.w, h: it.h, desk: it.desk, ret: it.ret, label: deskShort(it.number, it.room) || "?" });
         const g = seats.lastChild; g.setAttribute("class", "seat free ed-item"); g.dataset.k = it._k; g.querySelector(".stype").textContent = "";
       } else { const g = drawContext(ctx, it); g.classList.add("ed-item"); g.dataset.k = it._k; el("rect", { class: "ed-hit", x: it.x, y: it.y, width: it.w, height: it.h }, g); }
     }
@@ -1188,7 +1204,9 @@
         ${it.seat_id ? `<p class="hint">Saved cube: renumbering keeps its bookings and settings.</p>` : `<p class="hint">New cube: it becomes bookable (shared) when you save.</p>`}`
       : `<label>Label<input data-prop="label" value="${esc(it.label || "")}" maxlength="40" placeholder="${it.type === "corridor" ? "Corridor" : it.type === "room" ? "e.g. T130" : "e.g. Break room"}"></label>`
         + (it.type === "room" ? `<label>Description <span class="opt">(optional)</span><input data-prop="sub" value="${esc(it.sub || "")}" maxlength="40" placeholder="e.g. Conference room"></label>
-          <label class="check"><input type="checkbox" data-prop="bookable" ${it.bookable ? "checked" : ""}> People can reserve this room</label>` : "")}
+          ${it.bookable ? "" : `<label>Desks (occupants)<select data-prop="desks">${[0, 1, 2, 3, 4, 5, 6, 7, 8].map((n) => `<option value="${n}" ${(+it.desks || 0) === n ? "selected" : ""}>${n ? `${n} desk${n === 1 ? "" : "s"}` : "None"}</option>`).join("")}</select></label>`}
+          ${+it.desks ? `<p class="hint">Each desk is its own space (${esc(deskNumber(it, 0, +it.desks))}${+it.desks > 1 ? `, ${esc(deskNumber(it, 1, +it.desks))}…` : ""}). Assign it to someone or leave it shared so it can be booked, like a cube. Click a desk to flip it. The office itself isn't booked.</p>`
+            : `<label class="check"><input type="checkbox" data-prop="bookable" ${it.bookable ? "checked" : ""}> People can reserve this room</label>`}` : "")}
       <div class="ed-2"><label>X<input type="number" data-prop="x" value="${it.x}" step="5"></label><label>Y<input type="number" data-prop="y" value="${it.y}" step="5"></label></div>
       <div class="ed-2"><label>Width<input type="number" data-prop="w" value="${it.w}" min="10" step="5"></label><label>Height<input type="number" data-prop="h" value="${it.h}" min="10" step="5"></label></div>`;
   }
@@ -1209,6 +1227,31 @@
   // the return choices depend on the desk wall: left/right for top/bottom desks, top/bottom for side desks
   const edRet = (it) => ["left", "right"].includes(it.desk) ? (["top", "bottom", "both"].includes(it.ret) ? it.ret : "top")
                                                              : (["left", "right", "both"].includes(it.ret) ? it.ret : "right");
+  // ----- offices: a room with desks. Each desk is a cube linked to the room (room = the room's rid),
+  // so it can be assigned or booked on its own; the office itself is never booked.
+  const edDesksOf = (room) => room.rid ? ED.L.items.filter((i) => i.type === "cube" && i.room === room.rid) : [];
+  const deskNumber = (room, i, n) => (n === 1 ? room.label || "Office" : `${room.label || "Office"}-${i + 1}`);
+  // on the plan a desk in a shared office shows just its desk number ("1", "2"); its full name is T223-1
+  const deskShort = (num, inOffice) => (inOffice && /-\d+$/.test(num || "") ? num.split("-").pop() : num);
+  function edLayoutDesks(room) {
+    const n = Math.max(0, Math.min(8, +room.desks || 0));
+    if (n && !room.rid) room.rid = "r" + Math.random().toString(36).slice(2, 9);
+    const old = edDesksOf(room);
+    // desks fill the room under its name: one row up to 3 desks, then two rows facing each other
+    const rows = n <= 3 ? 1 : 2, cols = Math.ceil(n / rows), pad = 6, head = 26;
+    const aw = room.w - pad * 2, ah = room.h - head - pad, cw = aw / cols, ch = ah / rows;
+    const keep = [];
+    for (let i = 0; i < n; i++) {
+      const r = Math.floor(i / cols), c = i % cols, d = old[i] || { type: "cube", room: room.rid, desk: r ? "bottom" : "top", ret: "right", _k: edKey() };
+      Object.assign(d, { x: Math.round(room.x + pad + c * cw), y: Math.round(room.y + head + r * ch), w: Math.round(cw), h: Math.round(ch), number: deskNumber(room, i, n) });
+      if (!old[i]) ED.L.items.push(d);
+      keep.push(d);
+    }
+    ED.L.items = ED.L.items.filter((i) => !(i.type === "cube" && i.room === room.rid) || keep.includes(i));
+    if (!n) delete room.rid;
+  }
+  // renumber an office's desks after its name changes, without moving them
+  function edRenumberDesks(room) { const ds = edDesksOf(room); ds.forEach((d, i) => (d.number = deskNumber(room, i, ds.length))); }
   function edAdd(type) {
     edPush();
     const size = { cube: [150, 130], corridor: [400, 50], room: [220, 160], label: [160, 30] }[type];
@@ -1304,7 +1347,9 @@
         if (e.shiftKey) { ED.sel.has(k) ? ED.sel.delete(k) : ED.sel.add(k); edRender(); return; }
         if (!ED.sel.has(k)) ED.sel = new Set([k]);
         edPush();
-        ED.drag = { mode: "move", p0: p, start: [...ED.sel].map((kk) => { const it = edGet(kk); return [it, it.x, it.y]; }), moved: false };
+        const movers = new Set([...ED.sel].map(edGet).filter(Boolean));
+        for (const it of [...movers]) if (it.type === "room") edDesksOf(it).forEach((d) => movers.add(d));   // an office's desks move with it
+        ED.drag = { mode: "move", p0: p, start: [...movers].map((it) => [it, it.x, it.y]), moved: false };
       } else { ED.drag = { mode: "marquee", p0: p, add: e.shiftKey }; }
       svg.setPointerCapture(e.pointerId);
       if (ED.drag.mode !== "marquee") edRender();
@@ -1334,6 +1379,7 @@
     const up = () => {
       const d = ED.drag; ED.drag = null; if (!d) return;
       if (d.mode === "move" && !d.moved) ED.undo.pop();   // a plain click isn't a change
+      if (d.mode === "resize" && d.it.type === "room" && +d.it.desks) edLayoutDesks(d.it);
       if (d.mode === "marquee") {
         if (!d.add) ED.sel.clear();
         if (d.box && d.box.w > 4) for (const it of ED.L.items) if (it.x < d.box.x + d.box.w && it.x + it.w > d.box.x && it.y < d.box.y + d.box.h && it.y + it.h > d.box.y) ED.sel.add(it._k);
@@ -1352,6 +1398,11 @@
         if (k === "bookable" && t.checked && !it.sub) it.sub = "Conference room";
         if (k === "desk") it.ret = edRet(it);   // keep the return valid for the new wall
         it.x = Math.min(it.x, ED.L.width - it.w); it.y = Math.min(it.y, ED.L.height - it.h);
+        if (it.type === "room") {
+          if (k === "desks") { it.desks = +t.value || 0; if (it.desks) it.bookable = false; edLayoutDesks(it); }
+          else if (k === "label") edRenumberDesks(it);
+          else if (["x", "y", "w", "h"].includes(k) && +it.desks) edLayoutDesks(it);
+        }
         edRender();
       }
     });
@@ -1364,13 +1415,18 @@
       if (mod && e.key.toLowerCase() === "d") {
         e.preventDefault(); const sel = [...ED.sel].map(edGet).filter(Boolean); if (!sel.length) return; edPush();
         const nums = ED.L.items.filter((i) => i.type === "cube").map((i) => parseInt(i.number, 10)).filter((n) => !isNaN(n)); let next = nums.length ? Math.max(...nums) + 1 : 101;
-        ED.sel = new Set(sel.map((i) => { const c = { ...i, x: i.x + 20, y: i.y + 20, _k: edKey() }; delete c.seat_id; if (c.type === "cube") c.number = String(next++); ED.L.items.push(c); return c._k; }));
+        ED.sel = new Set(sel.map((i) => { const c = { ...i, x: i.x + 20, y: i.y + 20, _k: edKey() }; delete c.seat_id; delete c.room; delete c.rid; if (c.type === "cube") c.number = String(next++); ED.L.items.push(c); if (c.type === "room" && +c.desks) edLayoutDesks(c); return c._k; }));
         return edRender();
       }
       if ((e.key === "Delete" || e.key === "Backspace") && ED.sel.size) { e.preventDefault(); $("edDel").click(); return; }
       const step = e.shiftKey ? 1 : (+$("edSnap").value || 1);
       const mv = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[e.key];
-      if (mv && ED.sel.size) { e.preventDefault(); edEach((i) => { i.x += mv[0]; i.y += mv[1]; }); }
+      if (mv && ED.sel.size) {
+        e.preventDefault();
+        const sel = [...ED.sel].map(edGet).filter(Boolean), go = new Set(sel);
+        sel.filter((i) => i.type === "room").forEach((r) => edDesksOf(r).forEach((d) => go.add(d)));   // an office's desks move with it
+        edPush(); go.forEach((i) => { i.x += mv[0]; i.y += mv[1]; }); edRender();
+      }
     });
     // toolbar
     document.querySelectorAll("[data-add]").forEach((b) => b.addEventListener("click", () => edAdd(b.dataset.add)));
@@ -1382,7 +1438,14 @@
     const FLIP = { top: "bottom", bottom: "top", left: "right", right: "left" };
     $("edFlip").addEventListener("click", () => edEach((i) => { if (i.type === "cube") i.desk = FLIP[i.desk || "top"]; }));
     $("edRet").addEventListener("click", () => edEach((i) => { if (i.type === "cube") { const r = edRet(i); i.ret = r === "both" ? r : FLIP[r]; } }));
-    $("edDel").addEventListener("click", () => { if (!ED.sel.size) return; edPush(); ED.L.items = ED.L.items.filter((i) => !ED.sel.has(i._k)); ED.sel.clear(); edRender(); });
+    $("edDel").addEventListener("click", () => {
+      if (!ED.sel.size) return; edPush();
+      const rids = new Set([...ED.sel].map(edGet).filter((i) => i?.type === "room" && i.rid).map((i) => i.rid));
+      ED.L.items = ED.L.items.filter((i) => !ED.sel.has(i._k) && !(i.type === "cube" && rids.has(i.room)));
+      // a desk deleted on its own: the office has one fewer
+      for (const r of ED.L.items.filter((i) => i.type === "room" && +i.desks)) { const n = edDesksOf(r).length; if (n !== +r.desks) { r.desks = n; edRenumberDesks(r); if (!n) delete r.rid; } }
+      ED.sel.clear(); edRender();
+    });
     $("edUndo").addEventListener("click", () => { if (!ED.undo.length) return; ED.L = JSON.parse(ED.undo.pop()); ED.sel = new Set([...ED.sel].filter(edGet)); edRender(); });
     $("edZoomIn").addEventListener("click", () => { ED.zoom = Math.min(4, ED.zoom * 1.25); edRender(); });
     $("edZoomOut").addEventListener("click", () => { ED.zoom = Math.max(0.5, ED.zoom / 1.25); edRender(); });
