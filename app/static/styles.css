@@ -991,3 +991,23 @@ svg[data-wide="1"] .seat .org-dot { r: 7.5; }
 @media (max-width: 1100px) { .org-layout { grid-template-columns: 1fr; } .org-tree { position: static; max-height: none; } }
 #miniPlan .seat.node-out { opacity: .22; }
 #miniPlan .seat.node-in .cell { stroke: var(--navy); stroke-width: 4; }
+/* floor plan inside the space pickers */
+.pick-plan-host { margin: 4px 0 10px; }
+.pp-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.pp-tab { border: 1px solid var(--line, #dfe3ea); background: #fff; border-radius: 999px; padding: 5px 12px; font: inherit; font-size: 13px; cursor: pointer; color: var(--ink-2); }
+.pp-tab small { color: var(--navy); font-weight: 600; margin-left: 4px; }
+.pp-tab.on { background: var(--navy); border-color: var(--navy); color: #fff; }
+.pp-tab.on small { color: #fff; }
+.pp-wrap { border: 1px solid var(--line, #dfe3ea); border-radius: 10px; padding: 6px; background: #fff; max-height: 52vh; overflow: auto; }
+.pick-plan { width: 100%; height: auto; display: block; }
+.pick-plan .seat { cursor: pointer; }
+.pick-plan .seat:hover .cell { filter: brightness(.96); stroke-width: 4; }
+.pick-plan .seat.pick-on .cell { fill: color-mix(in srgb, var(--pc) 30%, #fff); stroke: var(--navy); stroke-width: 4; }
+.pick-plan .seat.pick-on .stype { fill: var(--navy); font-weight: 700; }
+.pick-plan .seat.pick-off { opacity: .35; cursor: not-allowed; }
+.pp-key { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; font-size: 12px; color: var(--ink-2); margin-top: 6px; }
+.pp-key span { display: inline-flex; align-items: center; gap: 5px; }
+.pp-sw { width: 14px; height: 10px; border-radius: 3px; background: var(--free); border: 1.5px solid var(--free-stroke); display: inline-block; }
+.pp-sw.on { background: #dfe6f0; border-color: var(--navy); }
+.pp-sw.own { opacity: .35; }
+.sp-list > summary { cursor: pointer; color: var(--navy); font-size: 13px; margin: 4px 0 8px; }

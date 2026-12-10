@@ -1772,6 +1772,42 @@
     return groups.length ? groups.map((g) => `<span class="sp-chips">${many ? `<span class="sp-where">${esc(floorLabel(g.f))}</span>` : ""}${g.ids.map((id) => `<span class="sp-chip">${dn(id)}</span>`).join("")}</span>`).join("")
       : `<span class="muted-sm">None</span>`;
   };
+  // a floor plan inside a space picker: clicking a space on the plan ticks the same space in the list below
+  function mountPickPlan(host, gridSel, color) {
+    const floors = allFloors().filter((f) => isDrawn(f) && planSpacesFor(f).some((x) => x.id && state.seats[x.id]));
+    if (!floors.length) { host.hidden = true; return; }
+    const btn = (id) => document.querySelector(`${gridSel} .sp-pick[data-sid="${id}"]`);
+    const onCount = (f) => planSpacesFor(f).filter((x) => btn(x.id)?.classList.contains("on")).length;
+    host.innerHTML = `<div class="pp-tabs" role="tablist">${floors.map((f) => `<button type="button" class="pp-tab" role="tab" data-f="${f.id}">${esc(floorLabel(f))} <small></small></button>`).join("")}</div>
+      <div class="pp-wrap"><svg class="pick-plan" aria-label="Floor plan: click spaces to pick them"></svg></div>
+      <div class="pp-key"><span><i class="pp-sw on"></i>Picked</span><span><i class="pp-sw"></i>Not picked</span><span><i class="pp-sw own"></i>Can't pick</span><span class="muted-sm">The dot shows whose space it is.</span></div>`;
+    const svg = host.querySelector("svg"); svg.style.setProperty("--pc", color);
+    let cur = floors.find((f) => f.id === state.spFloor) || floors.find((f) => onCount(f)) || floors[0];
+    const paint = () => {
+      host.querySelectorAll(".pp-tab").forEach((t) => {
+        const f = floorById(t.dataset.f), n = onCount(f);
+        t.classList.toggle("on", f === cur); t.setAttribute("aria-selected", f === cur);
+        t.querySelector("small").textContent = n ? `${n} picked` : "";
+      });
+      for (const x of planSpacesFor(cur)) {
+        const g = svg.querySelector(`.seat[data-id="${x.id}"]`), seat = state.seats[x.id], b = btn(x.id);
+        if (!g || !seat) continue;
+        const on = !!b?.classList.contains("on"), off = !b || b.disabled;
+        g.setAttribute("class", `seat free${on ? " pick-on" : ""}${off ? " pick-off" : ""}`);
+        const st = g.querySelector(".stype"); if (st) st.textContent = on ? "Picked" : "";
+        paintOrg(g, seat);
+      }
+    };
+    const show = (f) => { cur = f; drawFloor(svg, "pp", f); paint(); };
+    host.querySelector(".pp-tabs").addEventListener("click", (e) => { const t = e.target.closest(".pp-tab"); if (t) show(floorById(t.dataset.f)); });
+    svg.addEventListener("click", (e) => {
+      const g = e.target.closest(".seat[data-id]"); if (!g) return;
+      const b = btn(g.dataset.id); if (b && !b.disabled) b.click();
+    });
+    // the list stays the record: anything that ticks or unticks it (quick add, Clear…) repaints the plan
+    new MutationObserver(paint).observe(document.querySelector(gridSel), { subtree: true, attributes: true, attributeFilter: ["class"] });
+    show(cur);
+  }
   // pick one or many cubes for an division
   // also = pick the other spaces this division may book when its own are taken
   async function chooseOrgSpaces(oid, also = false) {
@@ -1793,7 +1829,8 @@
       : (o.office ? `<div class="sp-sec-h">Spaces for ${esc(o.office)} <small>(${mine.length})</small></div>${gridOf(mine) || `<p class="muted-sm">None yet. Hand spaces to ${esc(o.office)} in Admin › Spaces.</p>`}
                     <details class="sp-more"${mine.length ? "" : " open"}><summary>Other spaces (${rest.length})</summary>${gridOf(rest)}</details>` : gridOf(allSpaceIds()));
     const html = `<form class="org-sp-form"><p class="hint" style="margin-top:0">Click the spaces that belong to <b>${esc(orgPath(o))}</b>. ${teamIds.size ? `Spaces with a team's dot are already ${esc(o.org)}'s and stay with that team; untick one to take it away from ${esc(o.org)} altogether. ` : ""}A dot on an unticked space means another division has it; choosing it moves it here.</p>
-      <div id="ospGrid" class="sp-groups">${chips}</div>
+      <div id="ospPlan" class="pick-plan-host"></div>
+      <details class="sp-list"><summary>List of spaces</summary><div id="ospGrid" class="sp-groups">${chips}</div></details>
       <div class="picker-tools"><button type="button" class="linkish" data-sp="free">Select all unassigned</button><button type="button" class="linkish" data-sp="none">Clear</button><span class="sp-count" id="ospCount"></span></div>
       <div class="form-msg" id="ospMsg" role="alert"></div><button type="submit" hidden></button></form>`;
     const picked = () => [...document.querySelectorAll("#ospGrid .sp-pick.on")].map((b) => b.dataset.sid);
@@ -1815,6 +1852,7 @@
       }); count();
     }));
     count();
+    mountPickPlan($("ospPlan"), "#ospGrid", o.color);
     if (await done) { toast(`${o.name} spaces saved`); await reloadConfig(); renderOrgs(); refresh(); }
   }
   async function chooseOrgAlso(o) {
@@ -1830,7 +1868,8 @@
     const owners = [...new Set(allSpaceIds().map((id) => state.seats[id]?.org_id).filter((x) => x && x !== oid))].map((x) => state.orgById[x]).filter(Boolean);
     const html = `<form class="org-sp-form"><p class="hint" style="margin-top:0">Pick other spaces <b>${esc(orgPath(o))}</b> can book, for example when its own are taken. The spaces keep their own division (the coloured dot), which still gets priority on them.</p>
       <div class="picker-tools" style="margin-bottom:8px">Quick add: ${owners.map((x) => `<button type="button" class="linkish" data-owner="${x.id}">all of ${esc(x.label)}</button>`).join(" · ") || "<span class=\"muted-sm\">no other divisions have spaces yet</span>"}</div>
-      <div id="oaGrid" class="sp-groups">${chips}</div>
+      <div id="oaPlan" class="pick-plan-host"></div>
+      <details class="sp-list"><summary>List of spaces</summary><div id="oaGrid" class="sp-groups">${chips}</div></details>
       <div class="picker-tools"><button type="button" class="linkish" data-sp="none">Clear</button><span class="sp-count" id="oaCount"></span></div>
       <div class="form-msg" id="oaMsg" role="alert"></div><button type="submit" hidden></button></form>`;
     const picked = () => [...document.querySelectorAll("#oaGrid .sp-pick.on")].map((b) => b.dataset.sid);
@@ -1846,6 +1885,7 @@
     }));
     document.querySelector('[data-sp="none"]')?.addEventListener("click", () => { grid.querySelectorAll(".sp-pick").forEach((b) => set(b, false)); count(); });
     count();
+    mountPickPlan($("oaPlan"), "#oaGrid", o.color);
     if (await done) { toast(`${o.label} can now book ${picked().length} other space${picked().length === 1 ? "" : "s"}`); await reloadConfig(); renderOrgs(); refresh(); }
   }
   // group admins: people who can book on behalf of an division's members
