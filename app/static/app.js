@@ -1773,11 +1773,12 @@
   async function chooseOrgSpaces(oid, also = false) {
     const o = state.orgById[oid];
     if (also) return chooseOrgAlso(o);
+    const teamIds = new Set(divTeams(o).map((t) => t.id));   // for a division, its teams' spaces are already its own
     const chip = (id) => {
-      const cur = state.seats[id]?.org_id, other = cur && cur !== oid ? state.orgById[cur] : null;
-      const on = cur === oid;
+      const cur = state.seats[id]?.org_id, inTeam = teamIds.has(cur), other = cur && cur !== oid && !inTeam ? state.orgById[cur] : null;
+      const on = cur === oid || inTeam;
       return `<button type="button" class="opick sp-pick${on ? " on" : ""}" data-sid="${id}" aria-pressed="${on}" style="--c:${o.color}"
-        title="${other ? `Now belongs to ${esc(other.name)}; choosing it moves it to ${esc(o.name)}` : dn(id)}">${dn(id)}${other ? `<i class="org-dot" style="background:${other.color}" aria-label="${esc(other.name)}"></i>` : ""}<span class="tick">✓</span></button>`;
+        title="${other ? `Now belongs to ${esc(other.label)}; choosing it moves it to ${esc(o.label)}` : inTeam ? `${esc(state.orgById[cur].label)} (part of ${esc(o.org)})` : dn(id)}">${dn(id)}${other || inTeam ? `<i class="org-dot" style="background:${state.orgById[cur].color}" aria-label="${esc(state.orgById[cur].label)}"></i>` : ""}<span class="tick">✓</span></button>`;
     };
     // the office's own spaces first (handed out on Admin › Spaces), then everything else folded away
     const gridOf = (ids) => { const groups = byFloor(ids);
@@ -1787,13 +1788,13 @@
     const chips = !allSpaceIds().length ? `<p class="muted">No cubes yet. Floors get cubes when their plan is drawn.</p>`
       : (o.office ? `<div class="sp-sec-h">Spaces for ${esc(o.office)} <small>(${mine.length})</small></div>${gridOf(mine) || `<p class="muted-sm">None yet. Hand spaces to ${esc(o.office)} in Admin › Spaces.</p>`}
                     <details class="sp-more"${mine.length ? "" : " open"}><summary>Other spaces (${rest.length})</summary>${gridOf(rest)}</details>` : gridOf(allSpaceIds()));
-    const html = `<form class="org-sp-form"><p class="hint" style="margin-top:0">Click the spaces that belong to <b>${esc(orgPath(o))}</b>. A coloured dot means the space belongs to another division now; choosing it moves it here.</p>
+    const html = `<form class="org-sp-form"><p class="hint" style="margin-top:0">Click the spaces that belong to <b>${esc(orgPath(o))}</b>. ${teamIds.size ? `Spaces with a team's dot are already ${esc(o.org)}'s and stay with that team; untick one to take it away from ${esc(o.org)} altogether. ` : ""}A dot on an unticked space means another division has it; choosing it moves it here.</p>
       <div id="ospGrid" class="sp-groups">${chips}</div>
       <div class="picker-tools"><button type="button" class="linkish" data-sp="free">Select all unassigned</button><button type="button" class="linkish" data-sp="none">Clear</button><span class="sp-count" id="ospCount"></span></div>
       <div class="form-msg" id="ospMsg" role="alert"></div><button type="submit" hidden></button></form>`;
     const picked = () => [...document.querySelectorAll("#ospGrid .sp-pick.on")].map((b) => b.dataset.sid);
-    const done = openDialog({ title: `Spaces for ${o.name}`, html, ok: "Save spaces", cancel: "Cancel", isForm: true, onOk: async () => {
-      const before = new Set(orgSpaceIds(oid)), after = new Set(picked());
+    const done = openDialog({ title: `Spaces for ${o.label}`, html, ok: "Save spaces", cancel: "Cancel", isForm: true, wide: true, onOk: async () => {
+      const before = new Set(spacesOf(o)), after = new Set(picked());
       const add = [...after].filter((id) => !before.has(id)), remove = [...before].filter((id) => !after.has(id));
       try {
         if (add.length) await api("/api/admin/seats/bulk", { method: "PUT", body: JSON.stringify({ ids: add, org_id: oid }) });
@@ -1877,57 +1878,79 @@
       const r = await api("/api/auth/me"); setUser(r.user); loadBookFor();
     }
   }
+  // a division's spaces include its teams' (NO's are NO's own plus Hotel's, Tools'…)
+  const divTeams = (o) => (o && !o.tag ? state.orgs.filter((t) => t.tag && t.org.toLowerCase() === o.org.toLowerCase()) : []);
+  const divSpaceIds = (o) => { const ids = new Set([o.id, ...divTeams(o).map((t) => t.id)]); return allSpaceIds().filter((id) => ids.has(state.seats[id]?.org_id)); };
+  const spacesOf = (o) => (o.tag ? orgSpaceIds(o.id) : divSpaceIds(o));
+  const chipsFor = (ids) => {
+    const groups = byFloor(ids);
+    return groups.length ? groups.map((g) => `<div class="od-floor"><span class="od-where">${esc(floorLabel(g.f))}</span>${g.ids.map((id) => {
+      const ow = state.orgById[state.seats[id]?.org_id];
+      return `<span class="sp-chip" title="${ow ? esc(ow.label) : ""}">${ow ? `<i class="org-dot" style="background:${ow.color}"></i>` : ""}${dn(id)}</span>`; }).join("")}</div>`).join("")
+      : `<p class="muted-sm">None yet.</p>`;
+  };
   function renderOrgs() {
     if (!$("orgName").value) $("orgColor").value = nextOrgColor();
-    const tb = $("orgTbl").querySelector("tbody");
     const keep = $("orgOfficeSel").value;
     $("orgOfficeSel").innerHTML = officeOptions(keep || (state.offices || [])[0] || "");
     $("orgOrgList").innerHTML = [...new Set(state.orgs.map((o) => o.org))].sort().map((x) => `<option value="${esc(x)}">`).join("");
-    const row = (o, isTag) => `
-      <tr data-org="${o.id}" class="${isTag ? "org-tag-row" : "org-main-row"}">
-        <td>${isTag ? `<span class="muted-sm">${esc(o.office || "—")}</span>` : `<select data-of="office" aria-label="Bureau / Directorate / Office">${officeOptions(o.office)}</select>`}</td>
-        <td>${isTag ? `<span class="tag-indent">↳</span><input data-of="tag" value="${esc(o.tag)}" maxlength="30" aria-label="Team">`
-                    : `<input data-of="org" value="${esc(o.org)}" maxlength="30" aria-label="Division">`}</td>
-        <td><span class="color-field"><input type="color" data-of="color" value="${o.color}"></span></td>
-        <td><div class="org-spaces">${orgSpaceChips(o.id)}<button class="sm-btn" data-ospaces type="button">${o.spaces ? "Change" : "Choose spaces"}</button></div>
-          <div class="org-spaces org-also"><span class="also-lbl">Can also book</span>${o.also ? `<span class="muted-sm">${o.also} space${o.also === 1 ? "" : "s"}</span>` : `<span class="muted-sm">None</span>`}<button class="sm-btn" data-oalso type="button">${o.also ? "Change" : "Add"}</button></div></td>
-        <td><div class="org-spaces">${(o.managers || []).length ? `<span class="sp-chips">${o.managers.map((m) => `<span class="mgr-chip" title="${esc(m.name)}">${esc(m.username)}</span>`).join("")}</span>` : `<span class="muted-sm">None</span>`}<button class="sm-btn" data-omgr type="button">${(o.managers || []).length ? "Change" : "Choose"}</button></div></td>
-        <td><div class="row-actions"><button class="sm-btn" data-oundo hidden title="Put this row back the way it was">Undo</button><button class="sm-btn save" data-osave disabled>Save</button><button class="sm-btn danger" data-odel>Delete</button></div></td>
-      </tr>`;
-    const tree = orgTree();
-    tb.innerHTML = state.orgs.length ? tree.map((off) => `<tr class="org-office-row-h"><td colspan="6">${off.office ? esc(off.office.split("/").join(" › ")) : "No bureau, directorate or office yet"}</td></tr>`
-        + off.orgs.map((g) => (g.base ? row(g.base, false) : `<tr class="org-main-row"><td colspan="6"><b>${esc(g.org)}</b></td></tr>`) + g.tags.map((t) => row(t, true)).join("")).join("")).join("")
-      : `<tr class="empty"><td colspan="6">No divisions yet. Add one above.</td></tr>`;
-    tb.querySelectorAll("tr[data-org]").forEach((tr) => {
-      const id = tr.dataset.org, btn = tr.querySelector("[data-osave]");
-      const undo = tr.querySelector("[data-oundo]");
-      const val = (k) => tr.querySelector(`[data-of="${k}"]`)?.value;
-      tr.querySelectorAll("[data-of]").forEach((i) => ["input", "change"].forEach((ev) => i.addEventListener(ev, () => { btn.disabled = false; undo.hidden = false; tr.classList.add("dirty"); })));
-      tr.querySelectorAll("input:not([type=color])").forEach((i) => i.addEventListener("keydown", (e) => { if (e.key === "Enter" && !btn.disabled) btn.click(); }));
-      undo.addEventListener("click", () => {
-        const o = state.orgById[id];
-        for (const k of ["org", "tag", "office", "color"]) { const i = tr.querySelector(`[data-of="${k}"]`); if (i) i.value = o[k] || ""; }
-        btn.disabled = true; undo.hidden = true; tr.classList.remove("dirty");
-      });
-      btn.addEventListener("click", async () => {
-        const o = state.orgById[id];
-        const body = o.tag ? { office: o.office, org: o.org, tag: val("tag"), color: val("color") }
-                           : { office: val("office"), org: val("org"), tag: "", color: val("color") };
-        try {
-          await api(`/api/admin/orgs/${id}`, { method: "PUT", body: JSON.stringify(body) });
-          toast("Saved"); await reloadConfig(); renderOrgs(); refresh();
-        } catch (e) { toast(e.message, false); }
-      });
-      tr.querySelector("[data-ospaces]").addEventListener("click", () => chooseOrgSpaces(id));
-      tr.querySelector("[data-oalso]").addEventListener("click", () => chooseOrgSpaces(id, true));
-      tr.querySelector("[data-omgr]").addEventListener("click", () => chooseOrgManagers(id));
-      tr.querySelector("[data-odel]").addEventListener("click", async () => {
-        const o = state.orgById[id], tags = o.tag ? [] : state.orgs.filter((t) => t.tag && t.org.toLowerCase() === o.org.toLowerCase());
-        if (!(await confirmBox(`Delete ${o.label}?`, (o.spaces ? `Its ${o.spaces} space(s) will no longer belong to any division. ` : "")
-          + (tags.length ? `Its ${tags.length} team(s) stay and can be deleted separately. ` : "") + "Existing reservations are kept.", "Delete", "Keep it"))) return;
-        try { await api(`/api/admin/orgs/${id}`, { method: "DELETE" }); toast(`${o.label} deleted`); await reloadConfig(); renderOrgs(); refresh(); }
-        catch (e) { toast(e.message, false); }
-      });
+    if (!state.orgById[state.orgSel]) state.orgSel = (state.orgs.find((o) => !o.tag) || state.orgs[0])?.id;
+    const node = (o, team) => `<button type="button" class="ot-node${team ? " team" : ""}${state.orgSel === o.id ? " on" : ""}" data-oid="${o.id}">
+        <span><i class="org-dot" style="background:${o.color}"></i>${esc(team ? o.tag : o.org)}</span><b>${spacesOf(o).length}</b></button>`;
+    $("orgTree").innerHTML = state.orgs.length ? orgTree().map((off) => `<div class="ot-office">${off.office ? esc(off.office) : "No office yet"}</div>`
+        + off.orgs.map((g) => (g.base ? node(g.base, false) : `<div class="ot-node static"><span>${esc(g.org)}</span></div>`) + g.tags.map((t) => node(t, true)).join("")).join("")).join("")
+      : `<p class="muted-sm" style="padding:8px">No divisions yet. Add one above.</p>`;
+    renderOrgDetail();
+  }
+  function renderOrgDetail() {
+    const box = $("orgDetail"), o = state.orgById[state.orgSel];
+    if (!o) { box.innerHTML = ""; return; }
+    const team = !!o.tag, teams = divTeams(o), mine = spacesOf(o);
+    const alsoIds = allSpaceIds().filter((id) => (state.seats[id]?.also_orgs || []).includes(o.id));
+    box.innerHTML = `
+      <div class="od-head">
+        <span class="color-field"><input type="color" data-of="color" value="${o.color}" aria-label="Color"></span>
+        <div class="od-title"><div class="od-path">${esc(orgPath(o).replace(" · ", " / "))}</div>
+          <div class="od-kind">${team ? `Team in ${esc(o.org)}` : `Division${teams.length ? ` · ${teams.length} team${teams.length === 1 ? "" : "s"}` : ""}`}</div></div>
+        <div class="od-actions"><button class="sm-btn" data-oundo hidden>Undo</button><button class="sm-btn save" data-osave disabled>Save</button><button class="sm-btn danger" data-odel>Delete</button></div>
+      </div>
+      <div class="od-fields">
+        <label>${team ? "Team name" : "Division"}<input data-of="${team ? "tag" : "org"}" value="${esc(team ? o.tag : o.org)}" maxlength="30"></label>
+        ${team ? `<label>Bureau / Directorate / Office<span class="od-static">${esc(o.office || "—")} <small>(from ${esc(o.org)})</small></span></label>`
+               : `<label>Bureau / Directorate / Office<select data-of="office">${officeOptions(o.office)}</select></label>`}
+      </div>
+      <div class="od-sec">
+        <div class="od-sec-h"><b>${team ? `${esc(o.tag)}'s spaces` : `All ${esc(o.org)} spaces`}</b><span class="muted-sm">${mine.length}${!team && teams.length ? ` · ${mine.filter((id) => state.seats[id].org_id !== o.id).length} with a team` : ""}</span><button class="sm-btn" data-ospaces type="button">Choose spaces</button></div>
+        ${chipsFor(mine)}
+      </div>
+      ${!team ? `<div class="od-sec"><div class="od-sec-h"><b>Teams</b><button class="sm-btn" data-oaddteam type="button">+ Add team</button></div>
+        ${teams.length ? `<div class="od-teams">${teams.map((t) => `<button type="button" class="org-chip" data-goto="${t.id}"><span class="sw" style="background:${t.color};border-color:${t.color}"></span>${esc(t.tag)} <small>${orgSpaceIds(t.id).length}</small></button>`).join("")}</div>` : `<p class="muted-sm">No teams. ${esc(o.org)} works on its own.</p>`}</div>` : ""}
+      <div class="od-sec"><div class="od-sec-h"><b>Can also book</b><span class="muted-sm">${alsoIds.length}</span><button class="sm-btn" data-oalso type="button">${alsoIds.length ? "Change" : "Add"}</button></div>
+        ${alsoIds.length ? chipsFor(alsoIds) : `<p class="muted-sm">Other spaces ${esc(o.label)} may book when its own are taken.</p>`}</div>
+      <div class="od-sec"><div class="od-sec-h"><b>Group admins</b><button class="sm-btn" data-omgr type="button">${(o.managers || []).length ? "Change" : "Choose"}</button></div>
+        ${(o.managers || []).length ? `<span class="sp-chips">${o.managers.map((m) => `<span class="mgr-chip" title="${esc(m.name)}">${esc(m.username)}</span>`).join("")}</span>` : `<p class="muted-sm">Nobody books on behalf of ${esc(o.label)} yet.</p>`}</div>`;
+    const btn = box.querySelector("[data-osave]"), undo = box.querySelector("[data-oundo]");
+    const val = (k) => box.querySelector(`[data-of="${k}"]`)?.value;
+    box.querySelectorAll("[data-of]").forEach((i) => ["input", "change"].forEach((ev) => i.addEventListener(ev, () => { btn.disabled = false; undo.hidden = false; })));
+    undo.addEventListener("click", renderOrgDetail);
+    btn.addEventListener("click", async () => {
+      const body = team ? { office: o.office, org: o.org, tag: val("tag"), color: val("color") } : { office: val("office"), org: val("org"), tag: "", color: val("color") };
+      try { await api(`/api/admin/orgs/${o.id}`, { method: "PUT", body: JSON.stringify(body) }); toast("Saved"); await reloadConfig(); renderOrgs(); refresh(); }
+      catch (e) { toast(e.message, false); }
+    });
+    box.querySelector("[data-ospaces]").addEventListener("click", () => chooseOrgSpaces(o.id));
+    box.querySelector("[data-oalso]").addEventListener("click", () => chooseOrgSpaces(o.id, true));
+    box.querySelector("[data-omgr]").addEventListener("click", () => chooseOrgManagers(o.id));
+    box.querySelectorAll("[data-goto]").forEach((b) => b.addEventListener("click", () => { state.orgSel = b.dataset.goto; renderOrgs(); }));
+    box.querySelector("[data-oaddteam]")?.addEventListener("click", () => {
+      $("orgName").value = o.org; $("orgTag").value = ""; $("orgTag").focus();
+      $("orgForm").scrollIntoView({ behavior: "smooth", block: "center" }); toast(`Type the team name and click Add to put it under ${o.org}`);
+    });
+    box.querySelector("[data-odel]").addEventListener("click", async () => {
+      if (!(await confirmBox(`Delete ${o.label}?`, (orgSpaceIds(o.id).length ? `Its ${orgSpaceIds(o.id).length} space(s) will no longer belong to it. ` : "")
+        + (teams.length ? `Its ${teams.length} team(s) stay and can be deleted separately. ` : "") + "Existing reservations are kept.", "Delete", "Keep it"))) return;
+      try { await api(`/api/admin/orgs/${o.id}`, { method: "DELETE" }); toast(`${o.label} deleted`); state.orgSel = null; await reloadConfig(); renderOrgs(); refresh(); }
+      catch (e) { toast(e.message, false); }
     });
   }
   // offices (bureau / directorate / office) come from a list, so levels can't be mixed by typing
@@ -2862,6 +2885,7 @@
       userAction(b.closest("tr").dataset.uid, b.dataset.act);
     });
     $("orgForm").addEventListener("submit", addOrg);
+    $("orgTree").addEventListener("click", (e) => { const b = e.target.closest("[data-oid]"); if (b) { state.orgSel = b.dataset.oid; renderOrgs(); } });
     $("orgNewOffice").addEventListener("click", () => newOffice().catch((er) => toast(er.message, false)));
     $("locForm").addEventListener("submit", addLocation);
     edWire();
