@@ -1207,22 +1207,36 @@
           ${it.bookable ? "" : `<label>Desks (occupants)<select data-prop="desks">${[0, 1, 2, 3, 4, 5, 6, 7, 8].map((n) => `<option value="${n}" ${(+it.desks || 0) === n ? "selected" : ""}>${n ? `${n} desk${n === 1 ? "" : "s"}` : "None"}</option>`).join("")}</select></label>`}
           ${+it.desks ? `<p class="hint">Each desk is its own space (${esc(deskNumber(it, 0, +it.desks))}${+it.desks > 1 ? `, ${esc(deskNumber(it, 1, +it.desks))}…` : ""}). Assign it to someone or leave it shared so it can be booked, like a cube. Click a desk to flip it. The office itself isn't booked.</p>`
             : `<label class="check"><input type="checkbox" data-prop="bookable" ${it.bookable ? "checked" : ""}> People can reserve this room</label>`}` : "")}
+      ${(ED.L.outline || []).length > 2 && it.type !== "label" && !edBoxInside(it.x, it.y, it.w, it.h) ? `<p class="ed-warn">This ${it.type} is outside the building outline. Drag it inside, or set X and Y.</p>` : ""}
       <div class="ed-2"><label>X<input type="number" data-prop="x" value="${it.x}" step="5"></label><label>Y<input type="number" data-prop="y" value="${it.y}" step="5"></label></div>
       <div class="ed-2"><label>Width<input type="number" data-prop="w" value="${it.w}" min="10" step="5"></label><label>Height<input type="number" data-prop="h" value="${it.h}" min="10" step="5"></label></div>`;
   }
-  // a free spot for new items: below everything placed so far
-  // a free spot for new items: below what's placed, else to its right, else a clear area found by scanning
+  // is a point inside the building outline (no outline = the whole floor)?
+  function edInBuilding(x, y) {
+    const o = ED.L.outline || []; if (o.length < 3) return x >= 0 && y >= 0 && x <= ED.L.width && y <= ED.L.height;
+    let inside = false;
+    for (let a = 0, b = o.length - 1; a < o.length; b = a++) {
+      const [xa, ya] = o[a], [xb, yb] = o[b];
+      if ((ya > y) !== (yb > y) && x < ((xb - xa) * (y - ya)) / (yb - ya) + xa) inside = !inside;
+    }
+    return inside;
+  }
+  const edBoxInside = (x, y, w, h) => [[x, y], [x + w, y], [x, y + h], [x + w, y + h], [x + w / 2, y + h / 2]].every(([px, py]) => edInBuilding(px, py));
+  // a free spot for new items: an empty patch inside the building first, then anywhere on the floor, else make the floor taller
   function edFreeSpot(w, h) {
     const L = ED.L, items = L.items;
     const clear = (x, y) => x >= 10 && y >= 10 && x + w <= L.width - 10 && y + h <= L.height - 10 &&
       !items.some((i) => x < i.x + i.w + 8 && x + w + 8 > i.x && y < i.y + i.h + 8 && y + h + 8 > i.y);
     if (!items.length) return { x: 30, y: 30 };
-    const bottom = Math.max(...items.map((i) => i.y + i.h)), right = Math.max(...items.map((i) => i.x + i.w));
-    if (clear(30, bottom + 20)) return { x: 30, y: bottom + 20 };
-    if (clear(right + 20, 30)) return { x: right + 20, y: 30 };
+    for (let y = 20; y + h < L.height; y += 20) for (let x = 20; x + w < L.width; x += 20) if (clear(x, y) && edBoxInside(x, y, w, h)) return { x, y, inside: true };
     for (let y = 20; y + h < L.height; y += 20) for (let x = 20; x + w < L.width; x += 20) if (clear(x, y)) return { x, y };
-    ED.L.height += h + 30;   // no room: make the floor taller
+    const bottom = Math.max(...items.map((i) => i.y + i.h));
+    ED.L.height = Math.max(ED.L.height, bottom + h + 40);   // no room: make the floor taller
     return { x: 30, y: bottom + 20 };
+  }
+  // bring the selected item into view in the editor canvas
+  function edReveal(it) {
+    requestAnimationFrame(() => document.querySelector(`#edSvg [data-k="${it._k}"]`)?.scrollIntoView({ behavior: "smooth", block: "center", inline: "center" }));
   }
   // the return choices depend on the desk wall: left/right for top/bottom desks, top/bottom for side desks
   const edRet = (it) => ["left", "right"].includes(it.desk) ? (["top", "bottom", "both"].includes(it.ret) ? it.ret : "top")
@@ -1262,7 +1276,8 @@
     if (type === "corridor") it.label = "Corridor";
     if (type === "room") it.label = "Room";
     if (type === "label") it.label = "Label";
-    ED.L.items.push(it); ED.sel = new Set([it._k]); edRender();
+    ED.L.items.push(it); ED.sel = new Set([it._k]); edRender(); edReveal(it);
+    if (!p.inside) toast(`No empty space inside the building, so the new ${type} is outside it. Drag it into place.`, false, 6000);
   }
   async function edAddBlock() {
     const nums = ED.L.items.filter((i) => i.type === "cube").map((i) => parseInt(i.number, 10)).filter((n) => !isNaN(n));

@@ -1049,3 +1049,4 @@ svg[data-wide="1"] .seat .org-dot { r: 7.5; }
 .new-ver { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); z-index: 90; background: var(--navy); color: #fff; padding: 9px 10px 9px 16px; border-radius: 10px; font-size: 13px; display: flex; align-items: center; gap: 12px; box-shadow: 0 6px 20px rgba(20,35,60,.25); }
 .new-ver[hidden] { display: none; }
 .new-ver button { font: inherit; font-weight: 700; background: #fff; color: var(--navy); border: 0; border-radius: 7px; padding: 5px 12px; cursor: pointer; }
+.ed-warn { background: #fff6e0; border: 1px solid #f0d48a; color: #6b4a00; border-radius: 8px; padding: 7px 10px; font-size: 12.5px; margin: 4px 0 8px; }
