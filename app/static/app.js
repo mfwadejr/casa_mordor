@@ -365,6 +365,7 @@
     el("text", { class: "stype", x: cx, y: ty + (s.kind === "room" ? 19 : 13), "text-anchor": "middle" }, g);
     // division: a coloured dot just left of the number (the legend chips say which colour is which)
     el("circle", { class: "org-dot", r: 6, cy: ty - 6, style: "display:none" }, g);
+    el("rect", { class: "org-sq", width: 11, height: 11, rx: 2, y: ty - 11.5, style: "display:none" }, g);
   }
   // chair facing the desk: backrest away from the work surface
   function chair(g, cx, cy, facingDown = false) {
@@ -421,10 +422,13 @@
     if (!half) half = (sid.textContent || "").length * 5.5;
     sid.setAttribute("x", org ? cx + 8 : cx);
     g.querySelector(".acc-mark")?.setAttribute("transform", `translate(${cx + (org ? 8 : 0) + half + 13} ${ty - 5})`);
-    dot.style.display = org ? "" : "none";
+    const sq = g.querySelector(".org-sq"), square = isDivOrg(org) && sq;
+    dot.style.display = org && !square ? "" : "none";
+    if (sq) sq.style.display = square ? "" : "none";
     if (!org) return;
     dot.setAttribute("cx", cx + 8 - half - 11);
     dot.style.fill = org.color;
+    if (square) { sq.setAttribute("x", cx + 8 - half - 11 - 5.5); sq.style.fill = org.color; }
     g.dataset.org = org.name;
   }
   // white text on dark colours, dark text on light ones (e.g. yellow)
@@ -698,14 +702,24 @@
   // directorate first: "DT/EI/NT/NO · Tools", "DT/EI/NT/NPA"
   const orgPath = (o) => (o ? (o.office ? `${o.office}/` : "") + o.org + (o.tag ? ` · ${o.tag}` : "") : "");
   const orgFullName = orgPath;
+  // a division (no team) is drawn square, a team round: in the legend and beside cube numbers
+  const isDivOrg = (o) => !!o && !o.tag;
   function orgLegendHtml() {
-    const chip = (o, label, cls = "") => `<button type="button" class="org-chip ${cls} ${state.orgFilter === o.id ? "on" : ""}" data-org="${o.id}" title="${esc(orgFullName(o))}"><span class="sw" style="background:${o.color};border-color:${o.color}"></span>${esc(label)}</button>`;
-    return orgTree().map((off) => `<li class="org-office">${off.office ? `<span class="org-office-lbl">${esc(off.office)}</span>` : ""}<div class="org-office-row">${
-      // divisions on their own first, then any division broken into teams as one tray: division name, then its teams
-      [...off.orgs].sort((x, y) => (x.tags.length > 0) - (y.tags.length > 0)).map((g) => !g.tags.length
-        ? (g.base ? `<span class="org-set">${chip(g.base, g.org, "org-main")}</span>` : "")
-        : `<span class="org-set org-tray"><button type="button" class="org-grp-btn ${state.orgFilter === "org:" + g.org ? "on" : ""}" data-org="org:${esc(g.org)}" title="Show all of ${esc(g.org)} and its teams">${g.base ? `<span class="sw" style="background:${g.base.color};border-color:${g.base.color}"></span>` : ""}${esc(g.org)}</button><span class="tray-sep" aria-hidden="true"></span>${g.tags.map((t) => chip(t, t.tag, "team")).join("")}</span>`).join("")
-    }</div></li>`).join("");
+    const f = state.orgFilter || "";
+    const sw = (o, sq) => `<span class="sw${sq ? " sq" : ""}" style="background:${o.color};border-color:${o.color}"></span>`;
+    const chip = (o, label, cls = "") => `<button type="button" class="org-chip ${cls} ${f === o.id ? "on" : ""}" data-org="${o.id}" title="${esc(orgFullName(o))}">${sw(o, cls.includes("div"))}${esc(label)}</button>`;
+    return orgTree().map((off) => {
+      // divisions on their own first, then divisions broken into teams
+      const gs = [...off.orgs].sort((x, y) => (x.tags.length > 0) - (y.tags.length > 0));
+      const tops = gs.map((g) => {
+        if (!g.tags.length) return g.base ? chip(g.base, g.org, "div") : "";
+        const open = state.legendOpen?.has(g.org) || f === "org:" + g.org || g.tags.some((t) => t.id === f);
+        return `<span class="div-grp${open ? " open" : ""}"><button type="button" class="org-chip div${f === "org:" + g.org ? " on" : ""}" data-org="org:${esc(g.org)}" title="Show all of ${esc(g.org)} and its teams">${g.base ? sw(g.base, true) : ""}${esc(g.org)}</button><button type="button" class="div-open" data-open="${esc(g.org)}" aria-expanded="${open}" title="${open ? "Hide" : "Show"} ${esc(g.org)}'s teams">${open ? "▴" : "▾"} ${g.tags.length} team${g.tags.length === 1 ? "" : "s"}</button></span>`;
+      }).join("");
+      const teams = gs.filter((g) => g.tags.length && (state.legendOpen?.has(g.org) || f === "org:" + g.org || g.tags.some((t) => t.id === f)))
+        .map((g) => `<div class="team-row"><span class="team-of">${esc(g.org)}</span>${g.tags.map((t) => chip(t, t.tag, "team")).join("")}</div>`).join("");
+      return `<li class="org-office">${off.office ? `<span class="org-office-lbl">${esc(off.office)}</span>` : ""}<div class="org-office-row">${tops}</div>${teams}</li>`;
+    }).join("");
   }
   const orgDim = (id) => {
     const f = state.orgFilter, oid = state.seats[id]?.org_id;
@@ -716,7 +730,7 @@
   function rowHead(id, cls = "rowh") {
     const seat = state.seats[id] || {}, org = state.orgById[seat.org_id];
     const sub = seat.status === "assigned" ? "Assigned" : seat.status === "out_of_service" ? "Out of service" : org ? esc(org.label) : typeLabel(id);
-    return `<td class="${cls} st-${seat.status}">${org ? `<i class="org-dot" style="background:${org.color}"></i>` : ""}${dn(id)}<small>${sub}</small></td>`;
+    return `<td class="${cls} st-${seat.status}">${org ? `<i class="org-dot${isDivOrg(org) ? " sq" : ""}" style="background:${org.color}"></i>` : ""}${dn(id)}<small>${sub}</small></td>`;
   }
   // a booking bar: full name, shortened to username / initials after layout if it doesn't fit
   function barHtml(r, open, span, st) {
@@ -805,7 +819,7 @@
         const list = seatBookings(id), st = dayStatus(list), acc = access(showAccessFor(), id), locked = acc?.k === "locked";
         track = `<div class="g-track ${st}${locked ? " locked" : ""}" style="--hours:${hours}" ${locked ? `title="${esc("🔒 " + acc.why)}"` : ""}>${list.map((r) => barHtml(r, open, span, st)).join("")}${locked && !list.length ? `<span class="mlabel lock-lbl">🔒 ${esc(acc.head)}</span>` : ""}</div>`;
       }
-      html += `<div class="g-row ${orgDim(id) ? "dim" : ""}"><div class="g-name">${org ? `<i class="org-dot" style="background:${org.color}"></i>` : ""}${dn(id)}<small>${sub}</small></div>${track}</div>`;
+      html += `<div class="g-row ${orgDim(id) ? "dim" : ""}"><div class="g-name">${org ? `<i class="org-dot${isDivOrg(org) ? " sq" : ""}" style="background:${org.color}"></i>` : ""}${dn(id)}<small>${sub}</small></div>${track}</div>`;
     }
     box.innerHTML = html;
     fitBarLabels(box);
@@ -1608,7 +1622,7 @@
       const s = state.seats[id], org = state.orgById[s.org_id], f = floorById(s.floor_id);
       return `<tr data-id="${id}" class="${state.sel.has(id) ? "hl" : ""}">
         <td class="chk"><input type="checkbox" data-pick ${state.sel.has(id) ? "checked" : ""} aria-label="Select ${dn(id)}"></td>
-        <td class="sid">${org ? `<i class="org-dot" style="background:${org.color}"></i>` : ""}${dn(id)}<small>${typeLabel(id)}${state.spNode && f ? ` · ${esc(floorLabel(f))}` : ""}</small></td>
+        <td class="sid">${org ? `<i class="org-dot${isDivOrg(org) ? " sq" : ""}" style="background:${org.color}"></i>` : ""}${dn(id)}<small>${typeLabel(id)}${state.spNode && f ? ` · ${esc(floorLabel(f))}` : ""}</small></td>
         <td><select data-f="unit">${unitOptions(unitOf(s))}</select>${org ? `<small class="unit-div" title="Set in Admin › Organization">${esc(org.label)}</small>` : ""}</td>
         <td><select class="st-sel ${s.status}" data-f="status">
           <option value="shared" ${s.status === "shared" ? "selected" : ""}>Shared (bookable)</option>
@@ -1636,7 +1650,8 @@
         else if (!pick.value) pick.value = "__tbd";   // assigned, person not chosen yet
         const other = assigned && pick.value === "__other";
         group.hidden = !other;
-        const box = pick.closest(".csel") || pick; box.hidden = other;
+        // the cell decides which shows, so it holds even before the dropdown is restyled
+        (pick.closest(".assign-cell") || pick.parentElement).classList.toggle("is-other", other);
       };
       tr.querySelector(".other-back").addEventListener("click", () => {
         pick.value = ""; at.value = ""; syncAssign(); mark();
@@ -2096,7 +2111,7 @@
       return `<tr data-uid="${u.id}" class="${u.disabled ? "muted-row" : ""}">
         <td class="sid">${esc(u.username)}${me ? ' <span class="you">you</span>' : ""}</td>
         <td>${esc(u.name)}${u.guest_bookings ? `<br><button class="link-guest" data-act="link" title="Bookings made for a guest named ${esc(u.name)}, without an account">🔗 Link ${u.guest_bookings} guest booking${u.guest_bookings === 1 ? "" : "s"}</button>` : ""}</td>
-        <td><div class="org-cell"><span class="org-primary">${org ? `<i class="org-dot" style="background:${org.color}"></i>` : ""}${esc(u.org || "—")}</span>${extraChips(u)}${(u.manages_orgs || []).map((id) => state.orgById[id]).filter(Boolean).map((o) => `<span class="mgr-chip" title="Group admin: can book for ${esc(o.name)} members">★ ${esc(o.name)} admin</span>`).join("")}</div></td>
+        <td><div class="org-cell"><span class="org-primary">${org ? `<i class="org-dot${isDivOrg(org) ? " sq" : ""}" style="background:${org.color}"></i>` : ""}${esc(u.org || "—")}</span>${extraChips(u)}${(u.manages_orgs || []).map((id) => state.orgById[id]).filter(Boolean).map((o) => `<span class="mgr-chip" title="Group admin: can book for ${esc(o.name)} members">★ ${esc(o.name)} admin</span>`).join("")}</div></td>
         <td class="role-cell"><select class="role-sel ${u.role}" data-role ${me ? "disabled title=\"You can't change your own role\"" : ""}>${roleOptions(u.role)}</select></td>
         <td>${u.disabled ? '<span class="state off">Disabled</span>' : u.must_change ? '<span class="state warn">Must reset password</span>' : '<span class="state on">Active</span>'}</td>
         <td class="nowrap">${fmtWhen(u.last_login)}</td>
@@ -2562,7 +2577,7 @@
     if (!a || (!org && a.k === "open")) { note.hidden = true; return; }
     note.hidden = false;
     note.className = "org-note acc-" + a.k;
-    const dot = org ? `<i class="org-dot" style="background:${org.color}"></i>` : "";
+    const dot = org ? `<i class="org-dot${isDivOrg(org) ? " sq" : ""}" style="background:${org.color}"></i>` : "";
     note.innerHTML = `<b>${a.k === "locked" ? "🔒" : "✓"} ${esc(a.head)}</b>${a.detail ? `<span>${dot}${esc(a.detail)}</span>` : ""}`;
   }
   function selectSeat(id) {
@@ -2959,13 +2974,22 @@
     $("bulkStatusApply").addEventListener("click", () => bulkApply({ status: $("bulkStatus").value }));
     const setOrgFilter = (v) => {
       state.orgFilter = v; $("orgFilter").value = v;
-      document.querySelectorAll("#orgLegend [data-org], #rosterOrgLegend [data-org]").forEach((c) => c.classList.toggle("on", c.dataset.org === v));
+      $("orgLegend").innerHTML = $("rosterOrgLegend").innerHTML = orgLegendHtml();
       renderPlan();
       if (state.view === "roster") renderRoster().catch(() => {});
     };
     $("orgFilter").addEventListener("change", (e) => setOrgFilter(e.target.value));
     for (const lg of ["orgLegend", "rosterOrgLegend"])
-      $(lg).addEventListener("click", (e) => { const c = e.target.closest("[data-org]"); if (c) setOrgFilter(state.orgFilter === c.dataset.org ? "" : c.dataset.org); });
+      $(lg).addEventListener("click", (e) => {
+        const t = e.target.closest("[data-open]");
+        if (t) {
+          const k = t.dataset.open, open = state.legendOpen || (state.legendOpen = new Set());
+          if (t.getAttribute("aria-expanded") === "true") { open.delete(k); if (state.orgFilter === "org:" + k || state.orgById[state.orgFilter]?.org === k) return setOrgFilter(""); }
+          else open.add(k);
+          $("orgLegend").innerHTML = $("rosterOrgLegend").innerHTML = orgLegendHtml(); return;
+        }
+        const c = e.target.closest("[data-org]"); if (c) setOrgFilter(state.orgFilter === c.dataset.org ? "" : c.dataset.org);
+      });
     $("adminNav").addEventListener("click", async (e) => {
       const b = e.target.closest("button"); if (!b || b.dataset.sec === state.adminSec) return;
       if (await okToLeaveAdmin()) showAdminSec(b.dataset.sec);
