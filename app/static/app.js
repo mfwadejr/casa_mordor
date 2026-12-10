@@ -2943,7 +2943,11 @@
         closeSeat();
         const cell = $("plan").querySelector(`.seat[data-id="${r.seat_id}"]`);
         if (cell) { cell.classList.add("just-booked"); setTimeout(() => cell.classList.remove("just-booked"), 2400); }
-      } catch (err) { msg.className = "form-msg err"; msg.textContent = err.message; }
+      } catch (err) {
+        // someone else got there first: show their booking now, then say what's still free
+        if (err.status === 409 && /already reserved/.test(err.message)) await refresh().catch(() => {});
+        msg.className = "form-msg err"; msg.textContent = err.message;
+      }
       finally { btn.disabled = false; btn.textContent = "Reserve space"; renderSide(); if (state.selected) applySeatOrg(state.selected); renderProposal(); }
     });
 
