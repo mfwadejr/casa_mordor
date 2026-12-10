@@ -197,6 +197,7 @@ def init_db():
             if col not in ocols:
                 conn.execute(f"ALTER TABLE organizations ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
         split_organizations(conn)
+        seed_offices(conn)
         ocols = {r["name"] for r in conn.execute("PRAGMA table_info(organizations)")}
         if "bureau" not in ocols:   # DT (bureau) / EI (directorate) / NT (office), split out of the path
             for col in ("bureau", "dir", "ofc"):
@@ -771,6 +772,36 @@ def check_username(u):
     return u
 
 
+def seed_offices(conn):
+    """The list of offices (DT/EI/NT…) divisions are chosen under, so nobody mixes levels by typing.
+    One time: start it from the offices already in use plus DT/EI/IM, and add today's 2nd-floor
+    divisions SLS (DT/EI/IM) and ITL (DT/EI/NT) if they aren't there yet."""
+    conn.execute("CREATE TABLE IF NOT EXISTS offices (path TEXT PRIMARY KEY COLLATE NOCASE)")
+    if conn.execute("SELECT 1 FROM settings WHERE key='offices_v1'").fetchone():
+        return
+    for r in conn.execute("SELECT DISTINCT office FROM organizations WHERE office<>''").fetchall():
+        conn.execute("INSERT OR IGNORE INTO offices VALUES (?)", (r["office"],))
+    conn.execute("INSERT OR IGNORE INTO offices VALUES ('DT/EI/NT')")
+    conn.execute("INSERT OR IGNORE INTO offices VALUES ('DT/EI/IM')")
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(organizations)")}
+    n = conn.execute("SELECT COALESCE(MAX(sort),0) FROM organizations").fetchone()[0]
+    for div, office, color in (("SLS", "DT/EI/IM", "#0d9488"), ("ITL", "DT/EI/NT", "#be123c")):
+        if not conn.execute("SELECT 1 FROM organizations WHERE name=? COLLATE NOCASE OR (org=? COLLATE NOCASE AND tag='')", (div, div)).fetchone():
+            n += 1
+            if "bureau" in cols:
+                b, d, o = office.split("/")
+                conn.execute("INSERT INTO organizations (id, name, color, sort, office, org, tag, bureau, dir, ofc) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                             (uuid.uuid4().hex[:12], div, color, n, office, div, "", b, d, o))
+            else:
+                conn.execute("INSERT INTO organizations (id, name, color, sort, office, org, tag) VALUES (?,?,?,?,?,?,?)",
+                             (uuid.uuid4().hex[:12], div, color, n, office, div, ""))
+    conn.execute("INSERT OR REPLACE INTO settings VALUES ('offices_v1', '1')")
+
+
+def office_list(conn):
+    return [r["path"] for r in conn.execute("SELECT path FROM offices ORDER BY path COLLATE NOCASE")]
+
+
 def leaf_name(org, tag):
     """The stored name of an organization row: "NPA", or "NO-Tools" for a tag."""
     return f"{org}-{tag}" if tag else org
@@ -1165,6 +1196,10 @@ class Handler(SimpleHTTPRequestHandler):
                     return self.admin_save_floor(m.group(1), self.read_json())
                 if m and method == "DELETE":
                     return self.admin_delete_floor(m.group(1))
+                if path == "/api/admin/offices" and method == "POST":
+                    return self.admin_add_office(self.read_json())
+                if path == "/api/admin/offices" and method == "DELETE":
+                    return self.admin_delete_office(q.get("path", ""))
                 m = re.fullmatch(r"/api/admin/orgs/([0-9a-f]{12})/also", path)
                 if method == "PUT" and m:
                     return self.admin_org_also(m.group(1), self.read_json())
@@ -1244,7 +1279,7 @@ class Handler(SimpleHTTPRequestHandler):
             "close": to_hhmm(cfg["close_hour"] * 60), "slot_minutes": cfg["slot_minutes"],
             "max_days_ahead": cfg["max_days_ahead"], "today": today_local().isoformat(),
             "now": now_local().isoformat(timespec="minutes"), "timezone": cfg["timezone"],
-            "seats": seats, "closures": closures, "organizations": orgs, "locations": locations,
+            "seats": seats, "closures": closures, "organizations": orgs, "locations": locations, "offices": office_list(conn),
             "needs_setup": needs_setup})
 
     def list_range(self, q):
@@ -1597,6 +1632,7 @@ class Handler(SimpleHTTPRequestHandler):
             if any("/" in x for x in levels):
                 raise ApiError(400, "Bureau, directorate and office can't contain a slash.")
             office = "/".join(x for x in levels if x)
+        office_given = any(k in p for k in ("bureau", "directorate", "ofc", "office"))
         if org and ("-" in org or "–" in org):
             raise ApiError(400, "A division code can't contain a dash.")
         name = leaf_name(org, tag) if org else str(p.get("name", "")).strip()[:40]
@@ -1612,6 +1648,11 @@ class Handler(SimpleHTTPRequestHandler):
                                  (name, oid or "")).fetchone()
             if clash:
                 raise ApiError(409, f"{clash['name']} already exists.")
+            if office_given and office and not tag:
+                known = conn.execute("SELECT path FROM offices WHERE path=? COLLATE NOCASE", (office,)).fetchone()
+                if not known:
+                    raise ApiError(400, f"{office} isn't in the list of offices. Add it with New office first.")
+                office = known["path"]
             org = org or name
             if oid:
                 old = conn.execute("SELECT * FROM organizations WHERE id=?", (oid,)).fetchone()
@@ -1886,6 +1927,30 @@ class Handler(SimpleHTTPRequestHandler):
                 if new != cur:
                     conn.execute("UPDATE users SET manages_orgs=? WHERE id=?", (json.dumps(new), u["id"]))
         self.send_json(200, {"managers": len(ids)})
+
+    def admin_add_office(self, p):
+        """Add an office to the list: bureau / directorate / office, e.g. DT / EI / IM."""
+        parts = [re.sub(r"\s+", " ", str(p.get(k, "")).strip())[:20] for k in ("bureau", "directorate", "office")]
+        if not all(parts):
+            raise ApiError(400, "Choose a bureau and a directorate, and name the office.")
+        if any("/" in x for x in parts):
+            raise ApiError(400, "Names can't contain a slash.")
+        path = "/".join(parts)
+        with _db_lock, db() as conn:
+            if conn.execute("SELECT 1 FROM offices WHERE path=? COLLATE NOCASE", (path,)).fetchone():
+                raise ApiError(409, f"{path} is already in the list.")
+            conn.execute("INSERT INTO offices VALUES (?)", (path,))
+            offices = office_list(conn)
+        self.send_json(200, {"office": path, "offices": offices})
+
+    def admin_delete_office(self, path):
+        with _db_lock, db() as conn:
+            n = conn.execute("SELECT COUNT(*) FROM organizations WHERE office=? COLLATE NOCASE", (path,)).fetchone()[0]
+            if n:
+                raise ApiError(409, f"{path} still has {n} division(s) or team(s). Move them to another office first.")
+            conn.execute("DELETE FROM offices WHERE path=? COLLATE NOCASE", (path,))
+            offices = office_list(conn)
+        self.send_json(200, {"offices": offices})
 
     def admin_org_also(self, oid, p):
         """Replace the spaces an organization can book besides its own."""

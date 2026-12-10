@@ -262,12 +262,10 @@
         <div class="admin-sec" id="sec-orgs" hidden>
           <p class="sec-intro">Your organization is laid out as <b>Bureau</b> (DT) › <b>Directorate</b> (EI) › <b>Office</b> (NT) › <b>Division</b> (NO), so NO reads as <b>DT/EI/NT/NO</b>. A division can have <b>teams</b> (NO · Tools, NO · DDI); divisions without teams work on their own. Each division and team gets a color on the floor plan. Use <b>Choose spaces</b> to give it its own cubes, and <b>Can also book</b> for other spaces it may use when its own are taken. A person's division is set on their account (<b>Users</b>). <b>Group admins</b> can book (and cancel) on behalf of their division's members.</p>
           <form class="filters" id="orgForm">
-            <label class="lvl">Bureau<input id="orgBureau" maxlength="20" placeholder="DT" list="orgBureauList"></label>
-            <label class="lvl">Directorate<input id="orgDir" maxlength="20" placeholder="EI" list="orgDirList"></label>
-            <label class="lvl">Office<input id="orgOfc" maxlength="20" placeholder="NT" list="orgOfcList"></label>
+            <label>Bureau / Directorate / Office<span class="office-pick"><select id="orgOfficeSel"></select><button type="button" class="sm-btn" id="orgNewOffice" title="Add a bureau / directorate / office to the list">New office…</button></span></label>
             <label>Division<input id="orgName" maxlength="30" placeholder="e.g. NO" list="orgOrgList" required></label>
             <label>Team <span class="opt">(optional)</span><input id="orgTag" maxlength="30" placeholder="e.g. Tools"></label>
-            <datalist id="orgBureauList"></datalist><datalist id="orgDirList"></datalist><datalist id="orgOfcList"></datalist><datalist id="orgOrgList"></datalist>
+            <datalist id="orgOrgList"></datalist>
             <label>Color<span class="color-field"><input type="color" id="orgColor" value="#7c3aed"></span></label>
             <button class="primary-btn" type="submit">Add</button>
           </form>

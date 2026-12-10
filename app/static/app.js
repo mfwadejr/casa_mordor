@@ -1829,15 +1829,12 @@
   function renderOrgs() {
     if (!$("orgName").value) $("orgColor").value = nextOrgColor();
     const tb = $("orgTbl").querySelector("tbody");
-    const opts = (k) => [...new Set(state.orgs.map((o) => o[k]).filter(Boolean))].sort().map((x) => `<option value="${esc(x)}">`).join("");
-    $("orgBureauList").innerHTML = opts("bureau"); $("orgDirList").innerHTML = opts("directorate"); $("orgOfcList").innerHTML = opts("ofc");
+    const keep = $("orgOfficeSel").value;
+    $("orgOfficeSel").innerHTML = officeOptions(keep || (state.offices || [])[0] || "");
     $("orgOrgList").innerHTML = [...new Set(state.orgs.map((o) => o.org))].sort().map((x) => `<option value="${esc(x)}">`).join("");
     const row = (o, isTag) => `
       <tr data-org="${o.id}" class="${isTag ? "org-tag-row" : "org-main-row"}">
-        <td>${isTag ? `<span class="muted-sm">${esc(o.office || "—")}</span>` : `<div class="lvl3">
-              <input data-of="bureau" value="${esc(o.bureau)}" maxlength="20" placeholder="Bureau" list="orgBureauList" aria-label="Bureau">
-              <input data-of="directorate" value="${esc(o.directorate)}" maxlength="20" placeholder="Directorate" list="orgDirList" aria-label="Directorate">
-              <input data-of="ofc" value="${esc(o.ofc)}" maxlength="20" placeholder="Office" list="orgOfcList" aria-label="Office"></div>`}</td>
+        <td>${isTag ? `<span class="muted-sm">${esc(o.office || "—")}</span>` : `<select data-of="office" aria-label="Bureau / Directorate / Office">${officeOptions(o.office)}</select>`}</td>
         <td>${isTag ? `<span class="tag-indent">↳</span><input data-of="tag" value="${esc(o.tag)}" maxlength="30" aria-label="Team">`
                     : `<input data-of="org" value="${esc(o.org)}" maxlength="30" aria-label="Division">`}</td>
         <td><span class="color-field"><input type="color" data-of="color" value="${o.color}"></span></td>
@@ -1854,17 +1851,17 @@
       const id = tr.dataset.org, btn = tr.querySelector("[data-osave]");
       const undo = tr.querySelector("[data-oundo]");
       const val = (k) => tr.querySelector(`[data-of="${k}"]`)?.value;
-      tr.querySelectorAll("[data-of]").forEach((i) => i.addEventListener("input", () => { btn.disabled = false; undo.hidden = false; tr.classList.add("dirty"); }));
+      tr.querySelectorAll("[data-of]").forEach((i) => ["input", "change"].forEach((ev) => i.addEventListener(ev, () => { btn.disabled = false; undo.hidden = false; tr.classList.add("dirty"); })));
       tr.querySelectorAll("input:not([type=color])").forEach((i) => i.addEventListener("keydown", (e) => { if (e.key === "Enter" && !btn.disabled) btn.click(); }));
       undo.addEventListener("click", () => {
         const o = state.orgById[id];
-        for (const k of ["org", "tag", "bureau", "directorate", "ofc", "color"]) { const i = tr.querySelector(`[data-of="${k}"]`); if (i) i.value = o[k] || ""; }
+        for (const k of ["org", "tag", "office", "color"]) { const i = tr.querySelector(`[data-of="${k}"]`); if (i) i.value = o[k] || ""; }
         btn.disabled = true; undo.hidden = true; tr.classList.remove("dirty");
       });
       btn.addEventListener("click", async () => {
         const o = state.orgById[id];
         const body = o.tag ? { office: o.office, org: o.org, tag: val("tag"), color: val("color") }
-                           : { bureau: val("bureau"), directorate: val("directorate"), ofc: val("ofc"), org: val("org"), tag: "", color: val("color") };
+                           : { office: val("office"), org: val("org"), tag: "", color: val("color") };
         try {
           await api(`/api/admin/orgs/${id}`, { method: "PUT", body: JSON.stringify(body) });
           toast("Saved"); await reloadConfig(); renderOrgs(); refresh();
@@ -1882,11 +1879,55 @@
       });
     });
   }
+  // offices (bureau / directorate / office) come from a list, so levels can't be mixed by typing
+  const officeOptions = (cur) => {
+    const list = [...(state.offices || [])];
+    if (cur && !list.some((x) => x.toLowerCase() === cur.toLowerCase())) list.push(cur);
+    return `<option value="">— None —</option>` + list.map((x) => `<option value="${esc(x)}" ${x === cur ? "selected" : ""}>${esc(x)}</option>`).join("");
+  };
+  async function newOffice() {
+    const offices = state.offices || [], split = offices.map((x) => x.split("/"));
+    const bureaus = [...new Set(split.map((p) => p[0]))].sort();
+    const html = `<form class="office-form">
+      <p class="hint" style="margin-top:0">Pick the bureau and directorate from the list, or add a new one, then name the office. It's added to the list everyone picks from.</p>
+      <label>Bureau<select id="noB">${bureaus.map((b) => `<option>${esc(b)}</option>`).join("")}<option value="__new">New bureau…</option></select></label>
+      <input id="noBNew" maxlength="20" placeholder="New bureau, e.g. DT" hidden>
+      <label>Directorate<select id="noD"></select></label>
+      <input id="noDNew" maxlength="20" placeholder="New directorate, e.g. EI" hidden>
+      <label>Office<input id="noO" maxlength="20" placeholder="e.g. IM" required></label>
+      <p class="hint" id="noPreview"></p>
+      <div class="form-msg" id="noMsg" role="alert"></div><button type="submit" hidden></button></form>`;
+    let made = "";
+    const val = (sel, inp) => ($(sel).value === "__new" ? $(inp).value.trim() : $(sel).value);
+    const done = openDialog({ title: "New office", html, ok: "Add office", cancel: "Cancel", isForm: true, onOk: async () => {
+      try {
+        const r = await api("/api/admin/offices", { method: "POST", body: JSON.stringify({ bureau: val("noB", "noBNew"), directorate: val("noD", "noDNew"), office: $("noO").value }) });
+        state.offices = r.offices; made = r.office;
+      } catch (e) { $("noMsg").className = "form-msg err"; $("noMsg").textContent = e.message; throw e; }
+    } });
+    const fillDirs = () => {
+      const b = $("noB").value, dirs = [...new Set(split.filter((p) => p[0] === b).map((p) => p[1]))].sort();
+      $("noD").innerHTML = dirs.map((d) => `<option>${esc(d)}</option>`).join("") + `<option value="__new">New directorate…</option>`;
+      if (!dirs.length) $("noD").value = "__new";
+      sync();
+    };
+    const sync = () => {
+      $("noBNew").hidden = $("noB").value !== "__new"; $("noDNew").hidden = $("noD").value !== "__new";
+      const p = [val("noB", "noBNew"), val("noD", "noDNew"), $("noO").value.trim()];
+      $("noPreview").textContent = p.every(Boolean) ? `Adds ${p.join("/")}` : "";
+    };
+    $("noB").addEventListener("change", fillDirs); $("noD").addEventListener("change", sync);
+    ["noBNew", "noDNew", "noO"].forEach((x) => $(x).addEventListener("input", sync));
+    if (!bureaus.length) $("noB").value = "__new";
+    fillDirs();
+    if (await done) { toast(`${made} added`); renderOrgs(); $("orgOfficeSel").value = made; }
+  }
   async function addOrg(e) {
     e.preventDefault();
     try {
       const org = $("orgName").value.trim(), tag = $("orgTag").value.trim();
-      await api("/api/admin/orgs", { method: "POST", body: JSON.stringify({ bureau: $("orgBureau").value, directorate: $("orgDir").value, ofc: $("orgOfc").value, org, tag, color: $("orgColor").value }) });
+      // a team takes its division's office; a new division needs one from the list
+      await api("/api/admin/orgs", { method: "POST", body: JSON.stringify({ office: $("orgOfficeSel").value, org, tag, color: $("orgColor").value }) });
       toast(`${tag ? `${org} · ${tag}` : org} added`);
       $("orgName").value = ""; $("orgTag").value = ""; $("orgColor").value = nextOrgColor();
       await reloadConfig(); renderOrgs();
@@ -2315,6 +2356,7 @@
     }
 
     state.orgs = cfg.organizations || []; state.orgById = Object.fromEntries(state.orgs.map((o) => [o.id, o]));
+    if (cfg.offices) state.offices = cfg.offices;
     if (state.orgFilter && !["__none", "__mine"].includes(state.orgFilter) && !state.orgById[state.orgFilter]
         && !(state.orgFilter.startsWith("org:") && state.orgs.some((o) => "org:" + o.org === state.orgFilter))) state.orgFilter = "";
     // booking-form division list (keep the current choice)
@@ -2769,6 +2811,7 @@
       userAction(b.closest("tr").dataset.uid, b.dataset.act);
     });
     $("orgForm").addEventListener("submit", addOrg);
+    $("orgNewOffice").addEventListener("click", () => newOffice().catch((er) => toast(er.message, false)));
     $("locForm").addEventListener("submit", addLocation);
     edWire();
     // location / floor picker

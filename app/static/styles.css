@@ -928,3 +928,8 @@ svg[data-wide="1"] .seat .org-dot { r: 7.5; }
 #orgForm label.lvl input { width: 92px; }
 #orgTbl .lvl3 { display: flex; gap: 6px; }
 #orgTbl .lvl3 input { width: 84px; min-width: 0; }
+.office-pick { display: flex; gap: 6px; align-items: center; }
+.office-pick select, .office-pick .csel { min-width: 140px; }
+.office-form { display: flex; flex-direction: column; gap: 10px; }
+.office-form label { display: flex; flex-direction: column; gap: 6px; font-size: 12px; font-weight: 600; color: var(--muted); }
+#orgTbl td select[data-of="office"] { min-width: 130px; }
