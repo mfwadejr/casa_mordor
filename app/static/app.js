@@ -667,7 +667,7 @@
     return segs.reduce((n, [a, b]) => n + (b - a), 0) >= we - ws ? "booked" : "partial";
   }
   // organization filter (toolbar or legend): rows of other organizations are faded
-  // office symbol › organization › tags, in order: [{ office, orgs: [{ org, base, tags: [] }] }]
+  // directorate › organization › tags, in order: [{ office, orgs: [{ org, base, tags: [] }] }]
   function orgTree() {
     const offices = [], byOffice = new Map();
     for (const o of state.orgs) {
@@ -679,7 +679,7 @@
     }
     return offices;
   }
-  // office symbol first: "DT/EI/NT/NO · Tools", "DT/EI/NT/NPA"
+  // directorate first: "DT/EI/NT/NO · Tools", "DT/EI/NT/NPA"
   const orgPath = (o) => (o ? (o.office ? `${o.office}/` : "") + o.org + (o.tag ? ` · ${o.tag}` : "") : "");
   const orgFullName = orgPath;
   function orgLegendHtml() {
@@ -1795,7 +1795,7 @@
     $("orgOrgList").innerHTML = [...new Set(state.orgs.map((o) => o.org))].sort().map((x) => `<option value="${esc(x)}">`).join("");
     const row = (o, isTag) => `
       <tr data-org="${o.id}" class="${isTag ? "org-tag-row" : "org-main-row"}">
-        <td>${isTag ? `<span class="muted-sm">${esc(o.office || "—")}</span>` : `<input data-of="office" value="${esc(o.office)}" maxlength="40" placeholder="None" list="orgOfficeList" aria-label="Office symbol">`}</td>
+        <td>${isTag ? `<span class="muted-sm">${esc(o.office || "—")}</span>` : `<input data-of="office" value="${esc(o.office)}" maxlength="40" placeholder="None" list="orgOfficeList" aria-label="Directorate">`}</td>
         <td>${isTag ? `<span class="tag-indent">↳</span><input data-of="tag" value="${esc(o.tag)}" maxlength="30" aria-label="Tag">`
                     : `<input data-of="org" value="${esc(o.org)}" maxlength="30" aria-label="Organization">`}</td>
         <td><span class="color-field"><input type="color" data-of="color" value="${o.color}"></span></td>
@@ -1804,7 +1804,7 @@
         <td><div class="row-actions"><button class="sm-btn" data-oundo hidden title="Put this row back the way it was">Undo</button><button class="sm-btn save" data-osave disabled>Save</button><button class="sm-btn danger" data-odel>Delete</button></div></td>
       </tr>`;
     const tree = orgTree();
-    tb.innerHTML = state.orgs.length ? tree.map((off) => `<tr class="org-office-row-h"><td colspan="6">${off.office ? esc(off.office) : "No office symbol"}</td></tr>`
+    tb.innerHTML = state.orgs.length ? tree.map((off) => `<tr class="org-office-row-h"><td colspan="6">${off.office ? esc(off.office) : "No directorate"}</td></tr>`
         + off.orgs.map((g) => (g.base ? row(g.base, false) : `<tr class="org-main-row"><td colspan="6"><b>${esc(g.org)}</b></td></tr>`) + g.tags.map((t) => row(t, true)).join("")).join("")).join("")
       : `<tr class="empty"><td colspan="6">No organizations yet. Add one above.</td></tr>`;
     tb.querySelectorAll("tr[data-org]").forEach((tr) => {

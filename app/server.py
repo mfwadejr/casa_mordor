@@ -191,7 +191,7 @@ def init_db():
                 if m:
                     conn.execute("UPDATE organizations SET grp=? WHERE id=?", (m.group(1).upper(), o["id"]))
         ocols = {r["name"] for r in conn.execute("PRAGMA table_info(organizations)")}
-        for col in ("office", "org", "tag"):   # office symbol (DT/EI/NT) › organization (NO) › tag (Tools)
+        for col in ("office", "org", "tag"):   # directorate (DT/EI/NT) › organization (NO) › tag (Tools)
             if col not in ocols:
                 conn.execute(f"ALTER TABLE organizations ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
         split_organizations(conn)
@@ -765,10 +765,10 @@ def rename_org_row(conn, oid, old, new):
 
 
 def split_organizations(conn):
-    """One time: split today's organization names into office symbol › organization › tag.
+    """One time: split today's organization names into directorate › organization › tag.
     "NO-Tools", "NO-DDI"… (a prefix several share) become organization NO with tags Tools, DDI…;
-    "NT-NPA" (NT is part of the office symbol) becomes organization NPA; NO and NPA sit under DT/EI/NT.
-    Anything else becomes an organization of its own, with no tag and no office symbol yet."""
+    "NT-NPA" (NT is part of the directorate) becomes organization NPA; NO and NPA sit under DT/EI/NT.
+    Anything else becomes an organization of its own, with no tag and no directorate yet."""
     if conn.execute("SELECT 1 FROM settings WHERE key='org_levels_v1'").fetchone():
         return
     rows = conn.execute("SELECT * FROM organizations ORDER BY sort").fetchall()
@@ -782,7 +782,7 @@ def split_organizations(conn):
         m = re.match(r"^([A-Za-z]{2,5})[-–](.+)$", r["name"])
         if m and len(pref[m.group(1).upper()]) > 1:          # NO-Tools: organization NO, tag Tools
             org, tag = m.group(1).upper(), m.group(2).strip()
-        elif m:                                              # NT-NPA: organization NPA (NT is part of the office symbol)
+        elif m:                                              # NT-NPA: organization NPA (NT is part of the directorate)
             org, tag = m.group(2).strip(), ""
         else:
             org, tag = r["name"], ""
@@ -1582,7 +1582,7 @@ class Handler(SimpleHTTPRequestHandler):
                     raise ApiError(404, "Organization not found.")
                 conn.execute("UPDATE organizations SET color=?, office=?, org=?, tag=? WHERE id=?", (color, office, org, tag, oid))
                 rename_org_row(conn, oid, old["name"], name)
-                # renaming an organization or moving it to another office symbol carries its tags along
+                # renaming an organization or moving it to another directorate carries its tags along
                 old_org = old["org"] or old["name"]
                 if not old["tag"] and not tag and (old_org != org or (old["office"] or "") != office):
                     for t in conn.execute("SELECT * FROM organizations WHERE org=? COLLATE NOCASE AND tag<>'' AND id<>?", (old_org, oid)).fetchall():
@@ -1591,7 +1591,7 @@ class Handler(SimpleHTTPRequestHandler):
             else:
                 oid = uuid.uuid4().hex[:12]
                 n = conn.execute("SELECT COALESCE(MAX(sort),0)+1 FROM organizations").fetchone()[0]
-                if tag:   # a tag sits under its organization: same office symbol, and the organization itself exists too
+                if tag:   # a tag sits under its organization: same directorate, and the organization itself exists too
                     base = conn.execute("SELECT * FROM organizations WHERE org=? COLLATE NOCASE ORDER BY tag<>'' LIMIT 1", (org,)).fetchone()
                     if base:
                         office, org = office or base["office"], base["org"] or org

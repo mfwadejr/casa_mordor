@@ -260,9 +260,9 @@
 
         <!-- Organizations -->
         <div class="admin-sec" id="sec-orgs" hidden>
-          <p class="sec-intro">Organizations group spaces by team, for example <b>FWOPS</b> or <b>NetOpsT3</b>. Each gets a color on the floor plan. Use <b>Choose spaces</b> on each row to pick its cubes (or select several in <b>Spaces</b> and use the bulk bar). A person's organization is set on their account (<b>Users</b>); members get priority on their organization's spaces, and with <b>Anyone can book any space</b> turned off (in Booking rules) only members can book them. Use <b>Users › Edit › Can also book for</b> to let someone book for more than one organization. <b>Group admins</b> can book (and cancel) on behalf of their organization's members: they pick the person from a <b>Book for</b> list when booking. Each organization can sit under an <b>office symbol</b> (for example <b>DT/EI/NT</b>, making DT/EI/NT/NO) and can have <b>tags</b> for its teams (for example NO · Tools, NO · DDI). To add a tag, enter its organization and the tag name. The floor plan legend groups everything the same way; clicking an organization there highlights all of its tags.</p>
+          <p class="sec-intro">Organizations group spaces by team, for example <b>FWOPS</b> or <b>NetOpsT3</b>. Each gets a color on the floor plan. Use <b>Choose spaces</b> on each row to pick its cubes (or select several in <b>Spaces</b> and use the bulk bar). A person's organization is set on their account (<b>Users</b>); members get priority on their organization's spaces, and with <b>Anyone can book any space</b> turned off (in Booking rules) only members can book them. Use <b>Users › Edit › Can also book for</b> to let someone book for more than one organization. <b>Group admins</b> can book (and cancel) on behalf of their organization's members: they pick the person from a <b>Book for</b> list when booking. Each organization can sit under a <b>directorate</b> (for example <b>DT/EI/NT</b>, making DT/EI/NT/NO) and can have <b>tags</b> for its teams (for example NO · Tools, NO · DDI). To add a tag, enter its organization and the tag name. The floor plan legend groups everything the same way; clicking an organization there highlights all of its tags.</p>
           <form class="filters" id="orgForm">
-            <label>Office symbol <span class="opt">(optional)</span><input id="orgOffice" maxlength="40" placeholder="e.g. DT/EI/NT" list="orgOfficeList"></label>
+            <label>Directorate <span class="opt">(optional)</span><input id="orgOffice" maxlength="40" placeholder="e.g. DT/EI/NT" list="orgOfficeList"></label>
             <label>Organization<input id="orgName" maxlength="30" placeholder="e.g. NO" list="orgOrgList" required></label>
             <label>Tag <span class="opt">(optional)</span><input id="orgTag" maxlength="30" placeholder="e.g. Tools"></label>
             <datalist id="orgOfficeList"></datalist><datalist id="orgOrgList"></datalist>
@@ -270,7 +270,7 @@
             <button class="primary-btn" type="submit">Add organization</button>
           </form>
           <div class="table-wrap">
-            <table class="tbl" id="orgTbl"><thead><tr><th>Office symbol</th><th>Organization / tag</th><th>Color</th><th>Spaces</th><th>Group admins</th><th></th></tr></thead><tbody></tbody></table>
+            <table class="tbl" id="orgTbl"><thead><tr><th>Directorate</th><th>Organization / tag</th><th>Color</th><th>Spaces</th><th>Group admins</th><th></th></tr></thead><tbody></tbody></table>
           </div>
         </div>
 
