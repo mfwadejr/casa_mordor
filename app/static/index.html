@@ -218,6 +218,7 @@
                 <button type="button" class="sm-btn" data-add="cube">+ Cube</button>
                 <button type="button" class="sm-btn" data-add="corridor">+ Corridor</button>
                 <button type="button" class="sm-btn" data-add="room">+ Room</button>
+                <button type="button" class="sm-btn" id="edTrace" title="Click inside a room on the floor image and it's drawn to fit the walls, odd shapes included">Trace room</button>
                 <button type="button" class="sm-btn" data-add="label">+ Label</button>
               </div>
               <div class="ed-grp" id="edSelTools">
@@ -231,6 +232,7 @@
               </div>
               <div class="ed-grp">
                 <button type="button" class="sm-btn" id="edUndo" title="Undo (Ctrl/⌘+Z)">Undo</button>
+                <label class="ed-chk" title="Edges pull onto walls on the image, the building outline and nearby spaces. Hold Alt (Option) to drag freely."><input type="checkbox" id="edWalls" checked> Snap to walls</label>
                 <label class="ed-chk">Snap<select id="edSnap"><option value="5">5</option><option value="10" selected>10</option><option value="20">20</option><option value="1">Off</option></select></label>
                 <button type="button" class="sm-btn" id="edZoomOut" aria-label="Zoom out">−</button><button type="button" class="sm-btn" id="edZoomIn" aria-label="Zoom in">+</button>
               </div>

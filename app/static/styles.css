@@ -1050,3 +1050,8 @@ svg[data-wide="1"] .seat .org-dot { r: 7.5; }
 .new-ver[hidden] { display: none; }
 .new-ver button { font: inherit; font-weight: 700; background: #fff; color: var(--navy); border: 0; border-radius: 7px; padding: 5px 12px; cursor: pointer; }
 .ed-warn { background: #fff6e0; border: 1px solid #f0d48a; color: #6b4a00; border-radius: 8px; padding: 7px 10px; font-size: 12.5px; margin: 4px 0 8px; }
+/* editor: snapping guides and tracing */
+.ed-guide { stroke: #e0457b; stroke-width: 1.5; stroke-dasharray: 5 3; vector-effect: non-scaling-stroke; pointer-events: none; }
+#edSvg.tracing { cursor: crosshair; }
+#edTrace.on { background: var(--navy); color: #fff; border-color: var(--navy); }
+#edFit { margin: 2px 0 8px; }

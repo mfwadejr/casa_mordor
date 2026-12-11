@@ -1150,7 +1150,9 @@
     $("edOpen").hidden = true; $("spBld").disabled = $("spFlr").disabled = true;
     $("edShowImg").checked = L.show_image !== false; $("edOpacity").value = Math.round((L.image_opacity ?? 0.35) * 100);
     $("edMsg").textContent = ""; $("edMsg").className = "form-msg";
+    ED.wall = null; ED.tracing = false; $("edTrace").classList.remove("on");
     edRender();
+    if (ED.img) setTimeout(edWallMap, 50);   // read the walls in the background so snapping is ready
   }
   function edClose() {
     $("ed").hidden = true; document.querySelector("#sec-spaces .admin-split").hidden = false; $("bulkBar").hidden = false;
@@ -1207,6 +1209,7 @@
           ${it.bookable ? "" : `<label>Desks (occupants)<select data-prop="desks">${[0, 1, 2, 3, 4, 5, 6, 7, 8].map((n) => `<option value="${n}" ${(+it.desks || 0) === n ? "selected" : ""}>${n ? `${n} desk${n === 1 ? "" : "s"}` : "None"}</option>`).join("")}</select></label>`}
           ${+it.desks ? `<p class="hint">Each desk is its own space (${esc(deskNumber(it, 0, +it.desks))}${+it.desks > 1 ? `, ${esc(deskNumber(it, 1, +it.desks))}…` : ""}). Assign it to someone or leave it shared so it can be booked, like a cube. Click a desk to flip it. The office itself isn't booked.</p>`
             : `<label class="check"><input type="checkbox" data-prop="bookable" ${it.bookable ? "checked" : ""}> People can reserve this room</label>`}` : "")}
+      ${it.type === "room" && ED.img ? `<button type="button" class="sm-btn" id="edFit" title="Reshape this room to the walls on the floor image">Fit to walls</button>` : ""}
       ${(ED.L.outline || []).length > 2 && it.type !== "label" && !edBoxInside(it.x, it.y, it.w, it.h) ? `<p class="ed-warn">This ${it.type} is outside the building outline. Drag it inside, or set X and Y.</p>` : ""}
       <div class="ed-2"><label>X<input type="number" data-prop="x" value="${it.x}" step="5"></label><label>Y<input type="number" data-prop="y" value="${it.y}" step="5"></label></div>
       <div class="ed-2"><label>Width<input type="number" data-prop="w" value="${it.w}" min="10" step="5"></label><label>Height<input type="number" data-prop="h" value="${it.h}" min="10" step="5"></label></div>`;
@@ -1349,14 +1352,168 @@
     cs.forEach((c, i) => (c.number = String(base + i * step).padStart(start.length, "0")));
     edRender();
   }
+  // ----- reading the floor image: walls to snap to, and rooms found by their walls -----
+  // The image is drawn at its own proportions from the top-left, so 1 image pixel = ED.wall.s floor units.
+  async function edWallMap() {
+    if (!ED.img) return null;
+    if (ED.wall?.src === ED.img) { ED.wall.s = Math.min(ED.L.width / ED.wall.iw, ED.L.height / ED.wall.ih); return ED.wall; }
+    const im = new Image(); im.src = ED.img;
+    try { await im.decode(); } catch { return null; }
+    const k = Math.min(1, 3000 / Math.max(im.naturalWidth, im.naturalHeight));   // big photos are read at up to 3000 px
+    const iw = Math.round(im.naturalWidth * k), ih = Math.round(im.naturalHeight * k);
+    const cv = document.createElement("canvas"); cv.width = iw; cv.height = ih;
+    const cx = cv.getContext("2d", { willReadFrequently: true }); cx.fillStyle = "#fff"; cx.fillRect(0, 0, iw, ih); cx.drawImage(im, 0, 0, iw, ih);
+    const px = cx.getImageData(0, 0, iw, ih).data, n = iw * ih;
+    const lum = new Uint8Array(n); for (let i = 0; i < n; i++) lum[i] = (px[i * 4] * 299 + px[i * 4 + 1] * 587 + px[i * 4 + 2] * 114) / 1000;
+    // anything darker than the paper is ink; blocked = ink grown by one pixel so hairline gaps close
+    const ink = new Uint8Array(n); for (let i = 0; i < n; i++) ink[i] = lum[i] < 205 ? 1 : 0;
+    const blk = new Uint8Array(n);
+    for (let y = 0; y < ih; y++) for (let x = 0; x < iw; x++) if (ink[y * iw + x])
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) { const X = x + dx, Y = y + dy; if (X >= 0 && Y >= 0 && X < iw && Y < ih) blk[Y * iw + X] = 1; }
+    // wall lines for snapping: long straight runs of darker ink, kept as the faces of each wall band
+    const dark = (i) => lum[i] < 190, minRun = Math.max(14, Math.round(Math.min(iw, ih) * 0.03));
+    const segs = { h: [], v: [] };
+    const runs = (len, other, at) => { const out = []; let a = -1; for (let t = 0; t <= len; t++) { const on = t < len && dark(at(t)); if (on && a < 0) a = t; if (!on && a >= 0) { if (t - a >= minRun) out.push([a, t]); a = -1; } } return out; };
+    for (let y = 0; y < ih; y++) for (const [a, b] of runs(iw, ih, (x) => y * iw + x)) segs.h.push({ at: y, a, b });
+    for (let x = 0; x < iw; x++) for (const [a, b] of runs(ih, iw, (y) => y * iw + x)) segs.v.push({ at: x, a, b });
+    // a wall several pixels thick gives a run on each row: keep only its two faces
+    const faces = (list) => {
+      const key = (r) => `${r.at}`; const by = new Map(); list.forEach((r) => (by.get(key(r)) || by.set(key(r), []).get(key(r))).push(r));
+      const has = (at, r) => (by.get(`${at}`) || []).some((q) => q.a < r.b && q.b > r.a);
+      return list.filter((r) => !has(r.at - 1, r) || !has(r.at + 1, r)).map((r) => ({ ...r, face: has(r.at - 1, r) ? 1 : 0 }));
+    };
+    const s = Math.min(ED.L.width / iw, ED.L.height / ih);
+    ED.wall = { src: ED.img, iw, ih, blk, s, h: faces(segs.h), v: faces(segs.v) };
+    return ED.wall;
+  }
+  // the enclosed area around a floor point, as an outline in floor units (null when it leaks into open space)
+  function edFindRoom(Wm, fx, fy) {
+    const { iw, ih, blk, s } = Wm, cap = Math.round(iw * ih * 0.12);
+    const fill = (x0, y0) => {
+      if (x0 < 0 || y0 < 0 || x0 >= iw || y0 >= ih || blk[y0 * iw + x0]) return null;
+      const seen = new Uint8Array(iw * ih), q = new Int32Array(cap + 4); let h = 0, t = 0; q[t++] = y0 * iw + x0; seen[y0 * iw + x0] = 1;
+      while (h < t) {
+        const i = q[h++], x = i % iw, y = (i - x) / iw;
+        for (const j of [x + 1 < iw ? i + 1 : -1, x > 0 ? i - 1 : -1, y + 1 < ih ? i + iw : -1, y > 0 ? i - iw : -1]) {
+          if (j < 0 || seen[j] || blk[j]) continue;
+          if (t >= cap) return null;   // too big: not closed off
+          if ((j % iw) === 0 || (j % iw) === iw - 1 || j < iw || j >= iw * (ih - 1)) return null;   // reached the edge of the drawing
+          seen[j] = 1; q[t++] = j;
+        }
+      }
+      return t >= 300 ? seen : null;   // a few hundred pixels at least, so a click on a room's lettering doesn't pick the inside of a letter
+    };
+    const cx = Math.round(fx / s), cy = Math.round(fy / s);
+    let reg = null;
+    for (let rad = 0; rad < 40 && !reg; rad += 3) for (let k = 0; k < (rad ? 16 : 1) && !reg; k++) {
+      const a = (2 * Math.PI * k) / 16; reg = fill(Math.round(cx + rad * Math.cos(a)), Math.round(cy + rad * Math.sin(a)));
+    }
+    if (!reg) return null;
+    // grow back by the pixel the walls were grown by, so the room reaches the wall
+    const g = new Uint8Array(iw * ih);
+    for (let i = 0; i < reg.length; i++) if (reg[i]) { const x = i % iw, y = (i - x) / iw; for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) { const X = x + dx, Y = y + dy; if (X >= 0 && Y >= 0 && X < iw && Y < ih) g[Y * iw + X] = 1; } }
+    return edOutline(g, iw, ih, s);
+  }
+  // outer edge of a pixel region -> a simplified outline (straight walls stay straight, angled walls stay angled)
+  function edOutline(g, iw, ih, s) {
+    const on = (x, y) => x >= 0 && y >= 0 && x < iw && y < ih && g[y * iw + x];
+    // every pixel side between the region and the outside, as a clockwise edge from one corner to the next
+    const W1 = iw + 1, next = new Map(); let start = -1;
+    const add = (a, b) => { if (!next.has(a)) next.set(a, []); next.get(a).push(b); if (start < 0) start = a; };
+    for (let y = 0; y < ih; y++) for (let x = 0; x < iw; x++) {
+      if (!g[y * iw + x]) continue;
+      if (!on(x, y - 1)) add(y * W1 + x, y * W1 + x + 1);
+      if (!on(x + 1, y)) add(y * W1 + x + 1, (y + 1) * W1 + x + 1);
+      if (!on(x, y + 1)) add((y + 1) * W1 + x + 1, (y + 1) * W1 + x);
+      if (!on(x - 1, y)) add((y + 1) * W1 + x, y * W1 + x);
+    }
+    // the first edge found is on the top row of the region, so it's on the outer edge: follow it round
+    const pts = []; let v = start;
+    for (let guard = next.size * 2 + 4; guard > 0; guard--) {
+      pts.push([v % W1, Math.floor(v / W1)]);
+      const outs = next.get(v); if (!outs?.length) break;
+      v = outs.length > 1 ? outs.splice(0, 1)[0] : outs.pop();
+      if (v === start) break;
+    }
+    if (pts.length < 4) return null;
+    const dp = (P, eps) => {   // Douglas–Peucker
+      if (P.length < 3) return P; const [a, b] = [P[0], P[P.length - 1]]; let im = 0, dm = 0;
+      for (let i = 1; i < P.length - 1; i++) { const [x0, y0] = P[i], L = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1; const dd = Math.abs((b[0] - a[0]) * (a[1] - y0) - (a[0] - x0) * (b[1] - a[1])) / L; if (dd > dm) { dm = dd; im = i; } }
+      return dm > eps ? [...dp(P.slice(0, im + 1), eps).slice(0, -1), ...dp(P.slice(im), eps)] : [a, b];
+    };
+    const half = Math.floor(pts.length / 2);
+    let poly = [...dp(pts.slice(0, half + 1), 1.6).slice(0, -1), ...dp([...pts.slice(half), pts[0]], 1.6).slice(0, -1)];
+    // tidy: square up nearly-straight edges
+    poly = poly.map(([px, py]) => [px * s, py * s]);
+    for (let i = 0; i < poly.length; i++) { const a = poly[i], b = poly[(i + 1) % poly.length]; if (Math.abs(a[0] - b[0]) < 2 * s) b[0] = a[0]; if (Math.abs(a[1] - b[1]) < 2 * s) b[1] = a[1]; }
+    const xs = poly.map((p) => p[0]), ys = poly.map((p) => p[1]);
+    const x0 = Math.min(...xs), y0 = Math.min(...ys), x1 = Math.max(...xs), y1 = Math.max(...ys);
+    const r1 = (v) => Math.round(v * 10) / 10;
+    const rect = poly.length <= 4 && poly.every(([px, py]) => (Math.abs(px - x0) < 1 || Math.abs(px - x1) < 1) && (Math.abs(py - y0) < 1 || Math.abs(py - y1) < 1));
+    return { x: r1(x0), y: r1(y0), w: r1(x1 - x0), h: r1(y1 - y0), poly: rect ? null : poly.map(([px, py]) => [r1(px - x0), r1(py - y0)]) };
+  }
+  // shape a room to the walls found around a point
+  function edShapeRoom(it, f) {
+    Object.assign(it, { x: f.x, y: f.y, w: f.w, h: f.h });
+    if (f.poly && f.poly.length <= 40) it.poly = f.poly; else delete it.poly;
+    if (+it.desks) edLayoutDesks(it);
+  }
+  async function edTraceAt(p, fitIt) {
+    const Wm = await edWallMap();
+    if (!Wm) return toast("Upload a floor image first: rooms are found from its walls.", false);
+    const f = edFindRoom(Wm, p.x, p.y);
+    if (!f) return toast("Couldn't find walls all the way around that spot. It may open onto a corridor. Draw it with + Room instead.", false, 6000);
+    edPush();
+    if (fitIt) { edShapeRoom(fitIt, f); ED.sel = new Set([fitIt._k]); }
+    else { const it = { type: "room", label: "Room", _k: edKey() }; edShapeRoom(it, f); ED.L.items.push(it); ED.sel = new Set([it._k]); }
+    edRender();
+    const lab = $("edSide").querySelector('[data-prop="label"]'); if (lab && !fitIt) { lab.focus(); lab.select(); }
+    toast(fitIt ? "Fitted to the walls" : "Room found. Give it a name.");
+  }
+  // ----- snapping while dragging: walls on the image, the building outline, other spaces -----
+  function edSnapLines(exclude) {
+    const v = [], h = [], L = ED.L;
+    for (const it of L.items) {
+      if (exclude.has(it)) continue;
+      v.push({ at: it.x, a: it.y, b: it.y + it.h }, { at: it.x + it.w, a: it.y, b: it.y + it.h });
+      h.push({ at: it.y, a: it.x, b: it.x + it.w }, { at: it.y + it.h, a: it.x, b: it.x + it.w });
+    }
+    const o = L.outline || [];
+    for (let i = 0; i < o.length; i++) {
+      const [x1, y1] = o[i], [x2, y2] = o[(i + 1) % o.length];
+      if (Math.abs(x1 - x2) < 0.5) v.push({ at: x1, a: Math.min(y1, y2), b: Math.max(y1, y2) });
+      if (Math.abs(y1 - y2) < 0.5) h.push({ at: y1, a: Math.min(x1, x2), b: Math.max(x1, x2) });
+    }
+    if (ED.wall && L.show_image !== false) {
+      const s = ED.wall.s;
+      for (const r of ED.wall.v) v.push({ at: (r.at + r.face) * s, a: r.a * s, b: r.b * s });
+      for (const r of ED.wall.h) h.push({ at: (r.at + r.face) * s, a: r.a * s, b: r.b * s });
+    }
+    return { v, h };
+  }
+  // best line within reach for any of the given edges; returns the shift and the line
+  function edSnapAxis(lines, edges, a, b, tol) {
+    let best = null;
+    for (const e of edges) for (const ln of lines) {
+      if (ln.b < a - tol || ln.a > b + tol) continue;   // the line has to run alongside the edge
+      const d = ln.at - e; if (Math.abs(d) <= tol && (!best || Math.abs(d) < Math.abs(best.d))) best = { d, ln };
+    }
+    return best;
+  }
+  function edGuides(gs) {
+    const svg = $("edSvg"); svg.querySelectorAll(".ed-guide").forEach((n) => n.remove());
+    for (const [axis, at, a, b] of gs) el("line", axis === "v" ? { class: "ed-guide", x1: at, x2: at, y1: a, y2: b } : { class: "ed-guide", y1: at, y2: at, x1: a, x2: b }, svg);
+  }
+  const edSnapOn = (e) => $("edWalls").checked && !e.altKey;
   // pointer interactions on the canvas (in drawing units)
   function edPt(e) { const svg = $("edSvg"), pt = svg.createSVGPoint(); pt.x = e.clientX; pt.y = e.clientY; return pt.matrixTransform(svg.getScreenCTM().inverse()); }
   function edWire() {
     const svg = $("edSvg");
     svg.addEventListener("pointerdown", (e) => {
       if (e.button !== 0) return;
+      if (ED.tracing) { ED.tracing = false; $("edTrace").classList.remove("on"); svg.classList.remove("tracing"); edTraceAt(edPt(e)); return; }
       const p = edPt(e), handle = e.target.closest("[data-handle]"), item = e.target.closest(".ed-item");
-      if (handle) { const it = edGet([...ED.sel][0]); edPush(); ED.drag = { mode: "resize", it, p0: p, w0: it.w, h0: it.h }; }
+      if (handle) { const it = edGet([...ED.sel][0]); edPush(); ED.drag = { mode: "resize", it, p0: p, w0: it.w, h0: it.h, poly0: it.poly ? it.poly.map((q) => [...q]) : null }; }
       else if (item) {
         const k = item.dataset.k;
         if (e.shiftKey) { ED.sel.has(k) ? ED.sel.delete(k) : ED.sel.add(k); edRender(); return; }
@@ -1378,11 +1535,33 @@
         // keep the whole selection inside the floor
         const minX = Math.min(...d.start.map(([, x0]) => x0)), minY = Math.min(...d.start.map(([, , y0]) => y0));
         const maxX = Math.max(...d.start.map(([it, x0]) => x0 + it.w)), maxY = Math.max(...d.start.map(([it, , y0]) => y0 + it.h));
-        const cdx = Math.max(-minX, Math.min(ED.L.width - maxX, dx)), cdy = Math.max(-minY, Math.min(ED.L.height - maxY, dy));
-        for (const [it, x0, y0] of d.start) { it.x = Math.max(0, edSnap(x0 + cdx)); it.y = Math.max(0, edSnap(y0 + cdy)); }
+        let cdx = Math.max(-minX, Math.min(ED.L.width - maxX, dx)), cdy = Math.max(-minY, Math.min(ED.L.height - maxY, dy));
+        // pull the selection's edges onto walls, the outline or neighbouring spaces within a few screen pixels
+        let sx = null, sy = null;
+        if (edSnapOn(e)) {
+          d.lines ||= edSnapLines(new Set(d.start.map(([it]) => it)));
+          const tol = 9 / ($("edSvg").getScreenCTM()?.a || 1);
+          sx = edSnapAxis(d.lines.v, [minX + cdx, maxX + cdx], minY + cdy, maxY + cdy, tol);
+          sy = edSnapAxis(d.lines.h, [minY + cdy, maxY + cdy], minX + cdx, maxX + cdx, tol);
+          if (sx) cdx += sx.d; if (sy) cdy += sy.d;
+        }
+        const r1 = (v) => Math.round(v * 10) / 10;
+        for (const [it, x0, y0] of d.start) { it.x = Math.max(0, sx ? r1(x0 + cdx) : edSnap(x0 + cdx)); it.y = Math.max(0, sy ? r1(y0 + cdy) : edSnap(y0 + cdy)); }
         edRender();
+        edGuides([...(sx ? [["v", sx.ln.at, Math.min(sx.ln.a, minY + cdy), Math.max(sx.ln.b, maxY + cdy)]] : []), ...(sy ? [["h", sy.ln.at, Math.min(sy.ln.a, minX + cdx), Math.max(sy.ln.b, maxX + cdx)]] : [])]);
       } else if (d.mode === "resize") {
-        d.it.w = Math.max(20, edSnap(d.w0 + dx)); d.it.h = Math.max(20, edSnap(d.h0 + dy)); edRender();
+        let w = d.w0 + dx, h = d.h0 + dy, sx = null, sy = null;
+        if (edSnapOn(e)) {
+          d.lines ||= edSnapLines(new Set([d.it, ...(d.it.type === "room" ? edDesksOf(d.it) : [])]));
+          const tol = 9 / ($("edSvg").getScreenCTM()?.a || 1), it = d.it;
+          sx = edSnapAxis(d.lines.v, [it.x + w], it.y, it.y + h, tol); sy = edSnapAxis(d.lines.h, [it.y + h], it.x, it.x + w, tol);
+          if (sx) w += sx.d; if (sy) h += sy.d;
+        }
+        d.it.w = Math.max(20, sx ? Math.round(w * 10) / 10 : edSnap(w)); d.it.h = Math.max(20, sy ? Math.round(h * 10) / 10 : edSnap(h));
+        // an odd-shaped room keeps its shape: its outline stretches with it
+        if (d.poly0) d.it.poly = d.poly0.map(([px, py]) => [Math.round((px * d.it.w / d.w0) * 10) / 10, Math.round((py * d.it.h / d.h0) * 10) / 10]);
+        edRender();
+        edGuides([...(sx ? [["v", sx.ln.at, Math.min(sx.ln.a, d.it.y), Math.max(sx.ln.b, d.it.y + d.it.h)]] : []), ...(sy ? [["h", sy.ln.at, Math.min(sy.ln.a, d.it.x), Math.max(sy.ln.b, d.it.x + d.it.w)]] : [])]);
       } else if (d.mode === "marquee") {
         let r = $("edSvg").querySelector(".ed-marquee");
         if (!r) r = el("rect", { class: "ed-marquee" }, $("edSvg"));
@@ -1393,6 +1572,7 @@
     });
     const up = () => {
       const d = ED.drag; ED.drag = null; if (!d) return;
+      edGuides([]);
       if (d.mode === "move" && !d.moved) ED.undo.pop();   // a plain click isn't a change
       if (d.mode === "resize" && d.it.type === "room" && +d.it.desks) edLayoutDesks(d.it);
       if (d.mode === "marquee") {
@@ -1408,11 +1588,14 @@
       if (t.dataset.floor) { edPush(); ED.L[t.dataset.floor] = Math.max(+t.min, Math.min(+t.max, +t.value || 0)); return edRender(); }
       if (t.dataset.all && t.value) { edPush(); sel.forEach((i) => (i[t.dataset.all] = Math.max(20, +t.value))); return edRender(); }
       if (t.dataset.prop && sel.length === 1) {
-        edPush(); const it = sel[0], k = t.dataset.prop;
+        edPush(); const it = sel[0], k = t.dataset.prop, before = { w: it.w, h: it.h };
         it[k] = t.type === "checkbox" ? t.checked : ["x", "y", "w", "h"].includes(k) ? Math.max(k === "w" || k === "h" ? 10 : 0, +t.value || 0) : t.value.trim();
         if (k === "bookable" && t.checked && !it.sub) it.sub = "Conference room";
         if (k === "desk") it.ret = edRet(it);   // keep the return valid for the new wall
         it.x = Math.min(it.x, ED.L.width - it.w); it.y = Math.min(it.y, ED.L.height - it.h);
+        if (it.type === "room" && it.poly && (k === "w" || k === "h") && before?.[k]) {
+          const f = it[k] / before[k]; it.poly = it.poly.map(([px, py]) => (k === "w" ? [Math.round(px * f * 10) / 10, py] : [px, Math.round(py * f * 10) / 10]));
+        }
         if (it.type === "room") {
           if (k === "desks") { it.desks = +t.value || 0; if (it.desks) it.bookable = false; edLayoutDesks(it); }
           else if (k === "label") edRenumberDesks(it);
@@ -1421,7 +1604,19 @@
         edRender();
       }
     });
-    $("edSide").addEventListener("click", (e) => { if (e.target.id === "edRenumber") edRenumber(); });
+    $("edSide").addEventListener("click", (e) => {
+      if (e.target.id === "edRenumber") edRenumber();
+      if (e.target.id === "edFit") {   // reshape the selected room to the walls around its middle
+        const it = edGet([...ED.sel][0]); if (!it) return;
+        const mid = it.poly ? (() => { const P = it.poly; let best = [it.w / 2, it.h / 2]; const inside = ([x, y]) => { let c = false; for (let a = 0, b = P.length - 1; a < P.length; b = a++) { const [xa, ya] = P[a], [xb, yb] = P[b]; if ((ya > y) !== (yb > y) && x < ((xb - xa) * (y - ya)) / (yb - ya) + xa) c = !c; } return c; }; if (!inside(best)) best = [P[0][0] + 6, P[0][1] + 6]; return best; })() : [it.w / 2, it.h / 2];
+        edTraceAt({ x: it.x + mid[0], y: it.y + mid[1] }, it);
+      }
+    });
+    $("edTrace").addEventListener("click", async () => {
+      if (!ED.img) return toast("Upload a floor image first: rooms are found from its walls.", false);
+      ED.tracing = !ED.tracing; $("edTrace").classList.toggle("on", ED.tracing); $("edSvg").classList.toggle("tracing", ED.tracing);
+      if (ED.tracing) { toast("Click inside a room on the floor image."); edWallMap(); }
+    });
     // keyboard while the editor is open (not while typing in a field)
     document.addEventListener("keydown", (e) => {
       if ($("ed").hidden || state.view !== "admin" || e.target.closest("input, select, textarea") || !$("infoModal").hidden || !$("modal").hidden) return;
