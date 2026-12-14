@@ -486,6 +486,13 @@
     const mineIds = new Set([...(p.extra_orgs || []), ...(own ? [own.id, ...state.orgs.filter((o) => !o.tag && o.org.toLowerCase() === own.org.toLowerCase()).map((o) => o.id)] : [])]);
     const via = org && (seat.also_orgs || []).map((x) => state.orgById[x]).find((o) => o && mineIds.has(o.id));
     if (via) return out("open", you ? "You can book this cube too" : `${name} can book this cube too`, `It belongs to ${org.label}; ${via.label} can book it as well.`);
+    // nothing set on Admin › Spaces: not set up yet, so administrators only
+    if (!org && !seat.unit) {
+      const adminish = (x) => x && (x.is_admin || x.books_for_all || x.can_book_any);
+      if (adminish(p) || (!you && adminish(booker))) return out("open", you ? "You can book this space" : `You can book this for ${name}`, "It isn't set up yet, so only administrators can book it.");
+      return out("locked", "Not set up yet", "An administrator hasn't given this space to a division or office, or opened it to everyone.");
+    }
+    if (!org && seat.unit === "*") return out("open", you ? "You can book this space" : `${name} can book this space`, "It's open to everyone.");
     // handed to a bureau / directorate / office but no division yet: everyone under it gets priority
     if (!org && seat.unit) {
       const mine = own && inUnit(seat.unit, `${own.office}/${own.org}`);
@@ -1851,26 +1858,28 @@
     return [...out].sort();
   }
   const unitLevel = (u) => ["Bureau", "Directorate", "Office"][Math.min(2, u.split("/").length - 1)];
-  const unitOptions = (cur) => `<option value="">— Unassigned —</option>` + unitPaths().map((u) =>
+  const unitOptions = (cur) => `<option value="">— Not set up (admins only) —</option><option value="*" ${cur === "*" ? "selected" : ""}>Everyone (anyone can book)</option>` + unitPaths().map((u) =>
     `<option value="${esc(u)}" ${u === cur ? "selected" : ""}>${esc(u)}${u.split("/").length < 3 ? ` (whole ${unitLevel(u).toLowerCase()})` : ""}</option>`).join("");
   function fillBulkUnit(changed) {
     const parts = (state.offices || []).map((p) => p.split("/"));
     const opts = (list, cur, any) => `<option value="">${any}</option>` + [...new Set(list)].sort().map((x) => `<option ${x === cur ? "selected" : ""}>${esc(x)}</option>`).join("");
     const b = changed ? $("bulkB").value : "", d = changed === "d" ? $("bulkD").value : "";
-    if (!changed) $("bulkB").innerHTML = opts(parts.map((p) => p[0]), "", "Any bureau (unassign)");
+    if (!changed) $("bulkB").innerHTML = opts(parts.map((p) => p[0]), "", "Not set up (admins only)").replace("</option>", `</option><option value="*">Everyone</option>`);
     if (changed !== "d") $("bulkD").innerHTML = opts(parts.filter((p) => p[0] === b).map((p) => p[1]), "", b ? "Any directorate" : "—");
     $("bulkO").innerHTML = opts(parts.filter((p) => p[0] === b && p[1] === d).map((p) => p[2]), "", d ? "Any office" : "—");
-    $("bulkD").disabled = !b; $("bulkO").disabled = !d;
+    $("bulkD").disabled = !b || b === "*"; $("bulkO").disabled = !d;
+    if (b === "*") $("bulkD").innerHTML = `<option value="">—</option>`;
   }
   function renderSpTree() {
     const all = allSpaceIds(), count = (u) => all.filter((id) => inUnit(u, unitOf(state.seats[id]))).length;
-    const none = all.filter((id) => !unitOf(state.seats[id])).length, cur = state.spNode || "";
+    const none = all.filter((id) => !unitOf(state.seats[id])).length, every = all.filter((id) => unitOf(state.seats[id]) === "*").length, cur = state.spNode || "";
     const node = (u) => { const d = u.split("/").length - 1;
       return `<button type="button" class="spt-node lvl${d}${cur === u ? " on" : ""}" data-node="${esc(u)}" title="${unitLevel(u)} ${esc(u)}"><span>${esc(u.split("/").pop())}<small>${unitLevel(u)}</small></span><b>${count(u)}</b></button>`; };
     $("spTree").innerHTML = `<div class="spt-h">Spaces by office</div>
       <button type="button" class="spt-node lvl0${cur === "" ? " on" : ""}" data-node=""><span>This floor</span><b>${seatsIn(null, state.spFloor).length}</b></button>
       ${unitPaths().map(node).join("")}
-      <button type="button" class="spt-node lvl0 muted${cur === "__none" ? " on" : ""}" data-node="__none"><span>Unassigned</span><b>${none}</b></button>`;
+      <button type="button" class="spt-node lvl0${cur === "*" ? " on" : ""}" data-node="*" title="Open to everyone"><span>Everyone<small>Anyone can book</small></span><b>${every}</b></button>
+      <button type="button" class="spt-node lvl0 muted${cur === "__none" ? " on" : ""}" data-node="__none" title="Not set up yet: only administrators can book these"><span>Not set up<small>Admins only</small></span><b>${none}</b></button>`;
   }
   function renderSpaces() {
     const sw = whereFilter("sp", { all: false, onChange: () => { state.sel.clear(); renderSpaces(); paintMini(); } });
@@ -1879,9 +1888,9 @@
     // a level picked on the left: all of its spaces, on every floor; otherwise this floor's
     const node = state.spNode || "";
     const ids = !node ? seatsIn(null, sw.floor())
-      : allSpaceIds().filter((id) => node === "__none" ? !unitOf(state.seats[id]) : inUnit(node, unitOf(state.seats[id])));
+      : allSpaceIds().filter((id) => node === "__none" ? !unitOf(state.seats[id]) : node === "*" ? unitOf(state.seats[id]) === "*" : inUnit(node, unitOf(state.seats[id])));
     const fl = floorById(sw.floor());
-    $("spCount").textContent = node ? `${ids.length} space${ids.length === 1 ? "" : "s"} · ${node === "__none" ? "unassigned" : node} · all floors`
+    $("spCount").textContent = node ? `${ids.length} space${ids.length === 1 ? "" : "s"} · ${node === "__none" ? "not set up (admins only)" : node === "*" ? "open to everyone" : node} · all floors`
       : fl ? `${ids.length} space${ids.length === 1 ? "" : "s"} on ${fl.name}` : "";
     $("edOpen").disabled = !fl || fl.plan === "builtin";
     $("edOpen").title = fl?.plan === "builtin" ? "This floor uses the original drawing" : "";
@@ -2033,7 +2042,7 @@
       });
     }
     const node = state.spNode || "";
-    const inNode = (seat) => node === "__none" ? !unitOf(seat) : inUnit(node, unitOf(seat));
+    const inNode = (seat) => node === "__none" ? !unitOf(seat) : node === "*" ? unitOf(seat) === "*" : inUnit(node, unitOf(seat));
     for (const s of planSpacesFor(mf)) {
       if (!s.id) continue;
       const g = svg.querySelector(`.seat[data-id="${s.id}"]`), seat = state.seats[s.id]; if (!g || !seat) continue;

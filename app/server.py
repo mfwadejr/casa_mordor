@@ -290,6 +290,16 @@ def init_db():
         fix_second_floor_t217(conn)
         fix_second_floor_t219(conn)
         fix_second_floor_t219_corner(conn)
+        rooms_open_to_everyone(conn)
+
+
+def rooms_open_to_everyone(conn):
+    """Spaces with no division or office are now for administrators only (not set up yet). Conference rooms
+    were made bookable on purpose, so the ones nobody owns are opened to everyone, once."""
+    if conn.execute("SELECT 1 FROM settings WHERE key='rooms_everyone_v1'").fetchone():
+        return
+    n = conn.execute("UPDATE seats SET unit='*' WHERE type='room' AND org_id IS NULL AND unit=''").rowcount
+    conn.execute("INSERT OR REPLACE INTO settings VALUES ('rooms_everyone_v1', ?)", (str(n),))
 
 
 SEED_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "seed")
@@ -638,6 +648,8 @@ def in_unit(unit, path):
 
 def valid_unit(conn, unit):
     """A bureau, directorate or office that exists in the list of offices (DT, DT/EI, DT/EI/NT)."""
+    if str(unit or "").strip() == "*":   # open to everyone
+        return "*"
     unit = "/".join(x.strip() for x in str(unit or "").split("/") if x.strip())
     if not unit:
         return ""
@@ -1023,6 +1035,11 @@ def validate_booking(conn, p, user, by_admin=False, total_minutes=None, continua
     is_admin = full_booker(user) or by_admin
     elevated = is_admin or bool(user["can_book_any"])          # "Book any space" role or admin
     d = parse_day(p.get("date", ""))
+    unit = (seat["unit"] if "unit" in seat.keys() else "") or ""
+    # a space with no division, office or "Everyone" hasn't been set up yet: only administrators can book it
+    if not seat["org_id"] and not unit and not elevated:
+        raise ApiError(400, f"{dn(seat_id)} isn't set up for booking yet. An administrator needs to give it to a "
+                            f"division or office, or open it to everyone.")
     if seat["org_id"]:
         org = conn.execute("SELECT name FROM organizations WHERE id=?", (seat["org_id"],)).fetchone()
         # members: the space's own organization (and, for a plain organization like NO, all of its tags),
@@ -1043,7 +1060,7 @@ def validate_booking(conn, p, user, by_admin=False, total_minutes=None, continua
                 opens = (d - timedelta(days=n)).strftime("%a %b %-d")
                 raise ApiError(400, f"{dn(seat_id)} belongs to {org['name']}, whose members get priority. "
                                     f"Others can book it {when} (from {opens}).")
-    elif seat["unit"] if "unit" in seat.keys() else "":
+    elif unit and unit != "*":
         own = conn.execute("SELECT office, org FROM organizations WHERE name=? COLLATE NOCASE", ((user["org"] or "").strip(),)).fetchone()
         member = bool(own) and in_unit(seat["unit"], f"{own['office']}/{own['org']}")
         if not member:
@@ -1942,8 +1959,9 @@ class Handler(SimpleHTTPRequestHandler):
                     conn.execute("UPDATE seats SET number=?, type=? WHERE id=?", (number, kind, c["seat_id"]))
                 else:
                     c["seat_id"] = "S" + secrets.token_hex(5)
-                    conn.execute("INSERT INTO seats(id,type,status,assigned_to,note,sort,floor_id,number) VALUES (?,?,?,?,?,?,?,?)",
-                                 (c["seat_id"], kind, "shared", "", "", sort0 + i + 1, fid, number))
+                    # a room ticked "people can reserve" is set up on purpose: open to everyone until given to a division
+                    conn.execute("INSERT INTO seats(id,type,status,assigned_to,note,sort,floor_id,number,unit) VALUES (?,?,?,?,?,?,?,?,?)",
+                                 (c["seat_id"], kind, "shared", "", "", sort0 + i + 1, fid, number, "*" if kind == "room" else ""))
             outline = []
             raw = p.get("outline") or []
             if isinstance(raw, list) and 3 <= len(raw) <= 400:
