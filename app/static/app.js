@@ -3179,7 +3179,7 @@
     const v = veh.list.find((x) => x.id === t.vehicle_id), u = v?.units || "mi";
     const row = (k, val) => val ? `<div class="vd-row"><span>${k}</span><b>${esc(String(val))}</b></div>` : "";
     vDialog(`${t.vehicle} · ${fmtDate(t.date, { weekday: "short", month: "short", day: "numeric" })}`, `<div class="vd">
-      ${row("Driver", t.name)}${row("Booked", `${fmt12(t.start)}–${fmt12(t.end)}`)}${row("Departed", t.dep_time && fmt12(t.dep_time))}${row("Returned", t.arr_time && fmt12(t.arr_time))}
+      ${row("Driver", t.name)}${row("Other drivers", (t.codrivers || []).join(", "))}${row("Booked", `${fmt12(t.start)}–${fmt12(t.end)}`)}${row("Departed", t.dep_time && fmt12(t.dep_time))}${row("Returned", t.arr_time && fmt12(t.arr_time))}
       ${row("From", t.departure)}${row("To", t.destination)}${row("Purpose", t.purpose)}
       ${t.use_type ? row("Use", t.use_type === "official" ? "Official business" : "Other authorized use") : ""}${row("Authorized by", t.authorized_by)}${row("Passengers", t.passengers)}
       ${t.miles_out != null ? row(`Odometer out (${u})`, t.miles_out.toLocaleString()) : ""}${t.miles_in != null ? row(`Odometer in (${u})`, t.miles_in.toLocaleString()) : ""}
@@ -3191,6 +3191,7 @@
       [...(t.can_manage && !t.picked_up ? [{ label: "Cancel booking", cls: "danger-solid", act: () => cancelTrip(t.id) }] : []),
        ...(t.can_manage && !t.picked_up && t.date === state.cfg.today ? [{ label: "Start trip", cls: "primary-btn", act: () => (pickupTrip(t.id), false) }] : []),
        ...(t.can_manage && t.picked_up && !t.returned ? [{ label: "End trip", cls: "primary-btn", act: () => (returnTrip(t.id), false) }] : []),
+       ...(t.can_manage && t.picked_up ? [{ label: "Daily Vehicle Use Record", act: () => (openUseRecord(t.vehicle_id, t.date, t.mine ? "" : t.user_id).catch((er) => toast(er.message, false)), false) }] : []),
        { label: "Close" }]);
   }
   async function cancelTrip(id) {
@@ -3202,7 +3203,9 @@
     const t = tripById(id), v = veh.list.find((x) => x.id === t.vehicle_id), u = v?.units || "mi";
     const dailyDone = v?.daily_done, weeklyDue = v?.weekly_due !== false;
     vDialog(`Start trip · ${t.vehicle}`, `<p class="muted-sm vd-lead">Records the departure time and odometer, and the preventive maintenance check, before you drive off.</p>
-      <label>Odometer at departure (${u})<input name="miles_out" inputmode="numeric" value="${v?.odometer ?? ""}"></label>
+      <div class="vf-2"><label>Odometer at departure (${u})<input name="miles_out" inputmode="numeric" value="${v?.odometer ?? ""}"></label>
+      <label>Additional drivers<select name="co_n"><option value="0">None</option><option value="1">1</option><option value="2">2</option></select></label></div>
+      <div class="pax-names" id="coNames" hidden></div>
       <div class="ck-head"><b>Preventive maintenance check</b> <button type="button" class="link-btn" id="ckAll">Mark all checked</button></div>
       ${dailyDone ? `<details class="ck-done"><summary>Today's daily check was done by ${esc(dailyDone.by)} at ${fmt12(dailyDone.at)}. Check again (optional)</summary>${checkTable("Daily", veh.check.daily, false)}</details>`
                   : checkTable("Daily", veh.check.daily, true)}
@@ -3211,10 +3214,18 @@
       <label><span>Condition <span class="opt">(dents, scratches or anything irregular; optional)</span></span><input name="condition" maxlength="500"></label>`,
       [{ label: "Cancel" }, { label: "Start trip", cls: "primary-btn", submit: true, act: async (f) => {
         const checklist = {}; f.querySelectorAll('input[type=radio][name^="ck_"]:checked').forEach((r) => (checklist[r.name.slice(3)] = r.value));
-        await api(`/api/vehicles/trips/${id}/pickup`, { method: "POST", body: JSON.stringify({ miles_out: fv(f, "miles_out"), checklist, comments: fv(f, "comments"), condition: fv(f, "condition") }) });
+        const codrivers = [...f.querySelectorAll("[data-co]")].map((i) => i.value.trim());
+        await api(`/api/vehicles/trips/${id}/pickup`, { method: "POST", body: JSON.stringify({ miles_out: fv(f, "miles_out"), checklist, comments: fv(f, "comments"), condition: fv(f, "condition"), codrivers }) });
         toast(Object.values(checklist).includes("mechanic") ? `Trip started in ${t.vehicle}. A mechanic was requested, so it's out of service for new bookings until an administrator clears it.` : `Trip started in ${t.vehicle}. Drive safely.`, true, 6000);
         await loadVehicles();
       } }]);
+    // drivers 2 and 3 for the record's box 2
+    const coSel = $("vmForm").querySelector('[name="co_n"]'), coBox = $("coNames");
+    coSel.onchange = () => {
+      const keep = [...coBox.querySelectorAll("[data-co]")].map((i) => i.value), n = +coSel.value;
+      coBox.innerHTML = Array.from({ length: n }, (_, i) => `<label>Driver ${i + 2}<input data-co maxlength="60" value="${esc(keep[i] || "")}" placeholder="Full name"></label>`).join("");
+      coBox.hidden = !n; coBox.querySelector("[data-co]:last-of-type")?.focus();
+    };
     $("ckAll").onclick = () => $("vmBody").querySelectorAll('.ck-tbl:not(details .ck-tbl) input[value="checked"]').forEach((r) => (r.checked = true));
   }
   function returnTrip(id) {
@@ -3267,6 +3278,10 @@
       try { await api("/api/admin/vehicles/qr", { method: "PUT", body: JSON.stringify({ on: e.target.checked }) }); await reloadConfig(); loadVehAdmin(); toast(e.target.checked ? "QR codes on" : "QR codes off"); }
       catch (er) { e.target.checked = !e.target.checked; toast(er.message, false); }
     });
+    $("vtripTbl").addEventListener("click", (e) => {
+      const r = e.target.closest("[data-vrec]"); if (!r) return;
+      const [vid, day, uid] = r.dataset.vrec.split("|"); openUseRecord(vid, day, uid).catch((er) => toast(er.message, false));
+    });
     $("vtripTbl").addEventListener("change", (e) => {
       if (e.target.id === "vtAll") $("vtripTbl").querySelectorAll("[data-vtsel]").forEach((c) => (c.checked = e.target.checked));
       vtSelSync();
@@ -3299,7 +3314,7 @@
         <td><span class="odo"><input data-k="odometer" type="number" min="0" value="${v.odometer}" style="width:96px"><select data-k="units"><option ${v.units === "mi" ? "selected" : ""}>mi</option><option ${v.units === "km" ? "selected" : ""}>km</option></select></span></td>
         <td><select data-k="status"><option value="active" ${v.status === "active" ? "selected" : ""}>In service</option><option value="maintenance" ${v.status !== "active" ? "selected" : ""}>Out of service</option></select>
           <input data-k="note" value="${esc(v.note)}" maxlength="200" placeholder="Reason" ${v.status === "active" ? "hidden" : ""}></td>
-        <td class="nowrap"><button class="sm-btn save" data-vsave>Save</button> <button class="sm-btn" data-vprint title="Print Form 108 for a day or a month">Form 108</button> ${state.cfg.vehicle_qr ? `<button class="sm-btn" data-vqr title="Print a QR code sticker for this vehicle">QR code</button>` : ""} <button class="sm-btn danger" data-vdel>Delete</button></td></tr>`).join("")
+        <td class="nowrap"><button class="sm-btn save" data-vsave>Save</button> ${state.cfg.vehicle_qr ? `<button class="sm-btn" data-vqr title="Print a QR code sticker for this vehicle">QR code</button>` : ""} <button class="sm-btn danger" data-vdel>Delete</button></td></tr>`).join("")
       || `<tr><td colspan="9" class="muted">No vehicles yet. Add the first one above.</td></tr>`}</tbody>`;
     $("vqrOn").checked = !!state.cfg.vehicle_qr; $("vqrNote").hidden = !state.cfg.vehicle_qr;
     t.querySelectorAll('[data-k="status"]').forEach((s) => s.addEventListener("change", () => { s.nextElementSibling.hidden = s.value === "active"; }));
@@ -3314,7 +3329,6 @@
         if (e.target.matches("[data-vdel]") && await confirmBox(`Delete ${v.name}?`, "Its past trips stay in the trip log.", "Delete", "Keep")) {
           await api(`/api/admin/vehicles/${vid}`, { method: "DELETE" }); toast("Deleted"); await reloadConfig(); showVehTab(); loadVehAdmin();
         }
-        if (e.target.matches("[data-vprint]")) printForm108(v);
         if (e.target.matches("[data-vqr]")) printVehicleQR([v]);
       } catch (er) { toast(er.message, false); }
     };
@@ -3346,7 +3360,7 @@
           ${d.trips.map((t) => `<tr><td><label class="vt-pick"><input type="checkbox" data-vtsel="${t.id}"> ${esc(fmtDate(t.date, { month: "short", day: "numeric" }))} · ${esc(t.vehicle)}</label></td><td>${esc(t.name)}</td>
             <td>${t.dep_time ? `${fmt12(t.dep_time)}–${t.arr_time ? fmt12(t.arr_time) : "out"}` : `<span class="muted">booked ${fmt12(t.start)}–${fmt12(t.end)}</span>`}</td>
             <td>${t.returned ? `${tripDistance(t).toLocaleString()}` : ""}</td><td colspan="2">${esc(t.departure)} → ${esc(t.destination)}<br><small class="muted">${esc(t.purpose)} · ${t.use_type === "other" ? "Other authorized use" : "Official business"} · authorized by ${esc(t.authorized_by)}</small></td>
-            <td>${t.attention ? `⚠ ${esc(t.notes)}` : esc(t.notes || "")}</td></tr>`).join("")}</tbody>`;
+            <td>${t.attention ? `⚠ ${esc(t.notes)}` : esc(t.notes || "")}${t.picked_up ? `<br><button type="button" class="link-btn" data-vrec="${t.vehicle_id}|${t.date}|${t.user_id}" title="Daily Vehicle Use Record (OF 108) for ${esc(t.name)} on this day">Daily Vehicle Use Record</button>` : ""}</td></tr>`).join("")}</tbody>`;
     } catch (e) { toast(e.message, false); }
   }
   // first and last day of a "YYYY-MM" month
@@ -3374,7 +3388,7 @@
   // Form 108, Daily Vehicle Use Record: one vehicle, one day, laid out like the paper form for printing and signing
   function form108Page(v, day, list) {
     const trips = list.filter((t) => t.vehicle_id === v.id && t.date === day).map((t) => ({ ...t, units: v.units })).sort((a, b) => (a.dep_time || a.start).localeCompare(b.dep_time || b.start));
-    const drivers = [...new Set(trips.map((t) => t.name))].slice(0, 3), first = trips.find((t) => t.miles_out != null);
+    const drivers = [...new Set(trips.flatMap((t) => [t.name, ...(t.codrivers || [])]))].slice(0, 3), first = trips.find((t) => t.miles_out != null);
     const rows = [...trips, ...Array(Math.max(0, 16 - trips.length)).fill(null)];
     const total = trips.reduce((a, t) => a + tripMinutes(t), 0), made = trips.filter((t) => t.returned).length, cell = (x) => esc(x ?? "");
     return `<div class="page">
@@ -3420,58 +3434,12 @@
           <tr><th>ltr</th><th>gal</th><th>cost</th><th>ltr</th><th>gal / qt</th><th>cost</th><th>km</th><th>mi</th></tr>${svcRows}</table></td></tr>
         <tr><td style="height:30px"><div class="lbl">(26) DRIVER(S) SIGNATURE(S)</div></td></tr><tr><td style="height:60px"><div class="lbl">(27) COMMENTS</div>${join("notes")}</td></tr></table></td></tr></table></div>`;
   }
-  async function printForm108(v) {
-    const ym = $("vtMonth").value || state.date.slice(0, 7);
-    const pick = await new Promise((res) => vDialog(`Form 108 · ${v.name}`, `
-      <div class="vf-radio"><label><input type="radio" name="scope" value="day" checked> One day</label><label><input type="radio" name="scope" value="month"> Every day it was used in a month</label></div>
-      <div class="vf-2"><label>Date<input type="date" name="day" value="${state.date}"></label><label>Month<input type="month" name="month" value="${ym}"></label></div>`,
-      [{ label: "Cancel", act: () => res(null) }, { label: "Print", cls: "primary-btn", submit: true, act: (f) => res({ scope: f.querySelector('[name="scope"]:checked').value, day: fv(f, "day"), month: fv(f, "month") }) }]));
-    if (!pick) return;
-    let from = pick.day, to = pick.day;
-    if (pick.scope === "month") { const [y, m] = pick.month.split("-").map(Number); from = `${pick.month}-01`; to = `${pick.month}-${String(new Date(y, m, 0).getDate()).padStart(2, "0")}`; }
-    const d = await api(`/api/admin/vehicles/trips?from=${from}&to=${to}`);
-    const days = pick.scope === "day" ? [pick.day] : [...new Set(d.trips.filter((t) => t.vehicle_id === v.id).map((t) => t.date))].sort();
-    if (!days.length) return toast(`${v.name} wasn't used in ${monthName(pick.month)}.`, false);
-    printWindow(`Form 108 ${v.name} ${pick.scope === "day" ? pick.day : pick.month}`, days.map((day) => form108Page(v, day, d.trips)).join(""));
-  }
-  // ----- QR codes: a sticker per vehicle; scanning it opens that vehicle's pick-up, return or booking -----
-  const vehicleLink = (v) => `${location.origin}${location.pathname}#vehicle=${v.id}`;
-  function printVehicleQR(list) {
-    const card = (v) => {
-      const q = qrcode(0, "M"); q.addData(vehicleLink(v)); q.make();
-      return `<div class="qr-card"><div class="qr-svg">${q.createSvgTag({ cellSize: 6, margin: 2, scalable: true })}</div>
-        <div class="qr-name">${esc(v.name)}</div><div class="qr-sub">${esc([v.plate, v.kind].filter(Boolean).join(" · "))}</div>
-        <div class="qr-how">Scan with your phone camera to<br><b>start trip · end trip · book</b></div></div>`;
-    };
-    const w = window.open("", "_blank"); if (!w) return toast("Allow pop-ups to print.", false);
-    w.document.write(`<!DOCTYPE html><html><head><title>Vehicle QR codes</title><style>
-      @page { size: letter; margin: .5in; } body { font: 13px Arial, sans-serif; margin: 0; }
-      .grid { display: grid; grid-template-columns: repeat(2, 3.4in); gap: .35in; justify-content: center; }
-      .qr-card { border: 2px dashed #999; border-radius: 12px; padding: .2in; text-align: center; break-inside: avoid; }
-      .qr-svg svg { width: 2.4in; height: 2.4in; } .qr-name { font-size: 22px; font-weight: bold; margin-top: 4px; } .qr-sub { color: #444; margin: 2px 0 8px; }
-      .qr-how { font-size: 12px; color: #333; border-top: 1px solid #ccc; padding-top: 6px; }
-    </style></head><body><div class="grid">${list.map(card).join("")}</div><script>window.onload = () => setTimeout(() => window.print(), 200);<\/script></body></html>`);
-    w.document.close();
-  }
-  const vehicleLinkId = () => (location.hash.match(/^#vehicle=([0-9a-f]{12})$/) || [])[1] || "";
-  // opened from a vehicle's QR code: go straight to what this person needs to do with it now
-  async function openVehicleLink() {
-    const id = vehicleLinkId(); if (!id || !state.user) return;
-    history.replaceState(null, "", location.pathname + location.search);
-    if (!state.cfg.vehicle_qr) return;   // QR codes switched off: a scanned link just opens the normal page
-    if (state.date !== state.cfg.today) setDate(state.cfg.today);
-    switchView("vehicles"); await loadVehicles();
-    const v = veh.list.find((x) => x.id === id);
-    if (!v) return toast("That vehicle isn't in the system any more.", false);
-    const today = state.cfg.today;
-    const out = veh.mine.find((t) => t.vehicle_id === id && t.picked_up && !t.returned);
-    if (out) return returnTrip(out.id);
-    const next = veh.mine.find((t) => t.vehicle_id === id && t.date === today && !t.picked_up);
-    if (next) return pickupTrip(next.id);
-    if (v.status !== "active") return toast(`${v.name} is out of service${v.note ? ": " + v.note : ""}.`, false, 7000);
-    const now = toMin(String(state.cfg.now || "").slice(11, 16) || "08:00"), slot = state.cfg.slot_minutes;
-    toast(`You have no booking for ${v.name} today. Book it below.`, true, 5000);
-    bookVehicle(id, Math.floor(now / slot) * slot).catch((e) => toast(e.message, false));
+  // Daily Vehicle Use Record (OF 108): one driver, one vehicle, one day
+  async function openUseRecord(vehicleId, day, userId) {
+    const d = await api(`/api/vehicles/record?vehicle_id=${vehicleId}&date=${day}${userId ? `&user_id=${userId}` : ""}`);
+    if (!d.trips.length) return toast("There are no trips on that record.", false);
+    veh.check = d.checklist;
+    printWindow(`Daily Vehicle Use Record ${d.vehicle.name} ${day} ${d.trips[0].name}`, form108Page(d.vehicle, day, d.trips));
   }
   // monthly report: Form 108's totals per vehicle, day by day, and for the whole fleet
   async function printMonthly() {
@@ -3488,7 +3456,7 @@
     const head = `<tr><th></th><th>Trips made</th><th>Travel time</th><th>Distance</th><th>Official business</th><th>Other authorized use</th><th>Days used</th><th>Drivers</th><th>Fuel added</th><th>Fuel and oil cost</th><th>Mechanic required</th><th>Problems</th></tr>`;
     const period = ym ? monthName(ym) : `${fmtDate(from, { month: "short", day: "numeric", year: "numeric" })} – ${fmtDate(to, { month: "short", day: "numeric", year: "numeric" })}`;
     const units = new Set(vs.map((v) => v.units)), oneUnit = units.size === 1 ? [...units][0] : "";
-    let body = `<div class="page"><h1>Vehicle use report · ${esc(period)}</h1><div class="sub">Completed trips from the Daily Vehicle Use Records (Form 108). Printed ${esc(fmtDate(state.cfg.today, { month: "long", day: "numeric", year: "numeric" }))}.</div>
+    let body = `<div class="page"><h1>Vehicle use report · ${esc(period)}</h1><div class="sub">Completed trips from the Daily Vehicle Use Records (OF 108). Printed ${esc(fmtDate(state.cfg.today, { month: "long", day: "numeric", year: "numeric" }))}.</div>
       <table class="rep">${head}${vs.map((v) => line(`<b>${esc(v.name)}</b> <small>${esc(v.plate)}</small>`, sum(done.filter((t) => t.vehicle_id === v.id)), v.units)).join("")}
       ${line("All vehicles", sum(done), oneUnit, "tot")}</table>`;
     for (const v of vs) {

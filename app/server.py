@@ -318,7 +318,8 @@ def vehicle_tables(conn):
                       ("checklist", "TEXT NOT NULL DEFAULT ''"), ("condition", "TEXT NOT NULL DEFAULT ''"),
                       ("comments", "TEXT NOT NULL DEFAULT ''"), ("defects", "TEXT NOT NULL DEFAULT ''"),
                       ("fuel_added", "REAL"), ("fuel_unit", "TEXT NOT NULL DEFAULT 'gal'"), ("fuel_cost", "REAL"),
-                      ("oil_added", "REAL"), ("oil_unit", "TEXT NOT NULL DEFAULT 'qt'"), ("oil_cost", "REAL")):
+                      ("oil_added", "REAL"), ("oil_unit", "TEXT NOT NULL DEFAULT 'qt'"), ("oil_cost", "REAL"),
+                      ("codrivers", "TEXT NOT NULL DEFAULT ''")):   # drivers 2 and 3 on the record (box 2)
         if col not in have:
             conn.execute(f"ALTER TABLE vtrips ADD COLUMN {col} {decl}")
 
@@ -368,7 +369,7 @@ def trip_public(r, viewer, vehicle_name=""):
            "mine": r["user_id"] == viewer["id"], "can_manage": full,
            "picked_up": bool(r["picked_up"]), "returned": bool(r["returned"])}
     if full:
-        out.update(purpose=r["purpose"], booked_by=r["booked_by"], miles_out=r["miles_out"], miles_in=r["miles_in"],
+        out.update(user_id=r["user_id"], codrivers=[x for x in r["codrivers"].split("\n") if x], purpose=r["purpose"], booked_by=r["booked_by"], miles_out=r["miles_out"], miles_in=r["miles_in"],
                    fuel=r["fuel"], notes=r["notes"], attention=bool(r["attention"]), departure=r["departure"],
                    use_type=r["use_type"], authorized_by=r["authorized_by"], passengers=r["passengers"],
                    # actual departure / arrival times (Form 108 box 10), when recorded
@@ -1287,6 +1288,8 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.vehicles_day(q, self.require_user())
             if method == "GET" and path == "/api/vehicles/mine":
                 return self.vehicle_trips_mine(self.require_user())
+            if method == "GET" and path == "/api/vehicles/record":
+                return self.vehicle_record(q, self.require_user())
             if method == "POST" and path == "/api/vehicles/trips":
                 return self.vehicle_book(self.read_json(), self.require_user())
             m = re.fullmatch(r"/api/vehicles/trips/([0-9a-f]{16})(/pickup|/return)?", path)
@@ -2435,6 +2438,25 @@ class Handler(SimpleHTTPRequestHandler):
                              "checklist": {"daily": [{"key": k, "label": l, "mechanic": m} for k, l, m in CHECK_DAILY],
                                            "weekly": [{"key": k, "label": l, "mechanic": m} for k, l, m in CHECK_WEEKLY]}})
 
+    def vehicle_record(self, q, user):
+        """A Daily Vehicle Use Record (OF 108): one driver, one vehicle, one day. Drivers get their own;
+        administrators and booking agents can get anyone's."""
+        d = parse_day(q.get("date", ""))
+        uid = str(q.get("user_id") or user["id"])
+        if uid != user["id"] and not (user["is_admin"] or books_for_all(user)):
+            raise ApiError(403, "You can only open your own records.")
+        with db() as conn:
+            v = conn.execute("SELECT * FROM vehicles WHERE id=?", (str(q.get("vehicle_id", "")),)).fetchone()
+            if not v:
+                raise ApiError(404, "That vehicle no longer exists.")
+            rows = conn.execute("SELECT * FROM vtrips WHERE vehicle_id=? AND day=? AND user_id=? ORDER BY start_min",
+                                (v["id"], d.isoformat(), uid)).fetchall()
+        viewer = user if uid == user["id"] else {**dict(user), "is_admin": 1}
+        self.send_json(200, {"vehicle": vehicle_public(v), "date": d.isoformat(),
+                             "trips": [trip_public(t, viewer, v["name"]) for t in rows],
+                             "checklist": {"daily": [{"key": k, "label": l, "mechanic": m} for k, l, m in CHECK_DAILY],
+                                           "weekly": [{"key": k, "label": l, "mechanic": m} for k, l, m in CHECK_WEEKLY]}})
+
     def vehicle_trips_mine(self, user):
         since = (today_local() - timedelta(days=14)).isoformat()
         with db() as conn:
@@ -2560,8 +2582,14 @@ class Handler(SimpleHTTPRequestHandler):
                 if any(m != "checked" for m in clean.values()) and not comments:
                     raise ApiError(400, "Say what action you took or what the mechanic needs to look at, in the comments.")
                 condition = str(p.get("condition", "")).strip()[:500]
-                conn.execute("UPDATE vtrips SET miles_out=?, picked_up=?, checklist=?, condition=?, comments=? WHERE id=?",
-                             (n, t["picked_up"] or stamp, json.dumps(clean) if clean else "", condition, comments, tid))
+                co = p.get("codrivers") or []
+                if not isinstance(co, list) or len(co) > 2:
+                    raise ApiError(400, "A trip can have up to two other drivers.")
+                co = [str(x).strip()[:60] for x in co]
+                if any(not x for x in co):
+                    raise ApiError(400, "Enter a name for each additional driver, or choose fewer.")
+                conn.execute("UPDATE vtrips SET miles_out=?, picked_up=?, checklist=?, condition=?, comments=?, codrivers=? WHERE id=?",
+                             (n, t["picked_up"] or stamp, json.dumps(clean) if clean else "", condition, comments, "\n".join(co), tid))
                 if v and "mechanic" in clean.values():   # a mechanic is needed: no new bookings until an admin clears it
                     what = ", ".join(l for k, l, _ in CHECK_DAILY + CHECK_WEEKLY if clean.get(k) == "mechanic")
                     conn.execute("UPDATE vehicles SET status='maintenance', note=? WHERE id=?", (f"Mechanic required ({t['name']}): {what}"[:200], v["id"]))
