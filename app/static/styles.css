@@ -1138,3 +1138,5 @@ body.in-veh #whereGroup { display: none !important; }
 .pax-names { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .pax-names[hidden] { display: none; }
 @media (max-width: 640px) { .pax-names { grid-template-columns: 1fr; } }
+/* */ .vd-lead { margin: 0 0 4px; }
+.vd-lead { margin: 0 0 4px; }

@@ -126,7 +126,7 @@
         <div class="rooms-tools"><button type="button" class="primary-btn" id="vehNew">Book a vehicle</button></div>
       </div>
       <div class="veh-mine" id="vehMine" hidden></div>
-      <p class="muted-sm veh-hint" id="vehHint" hidden>Click an empty time under a vehicle to book it. Pick it up and return it from <b>Your trips</b> to record the mileage.</p>
+      <p class="muted-sm veh-hint" id="vehHint" hidden>Click an empty time under a vehicle to book it. Use <b>Start trip</b> and <b>End trip</b> in <b>Your trips</b> to record the departure and arrival.</p>
       <div class="rooms-cal veh-cal" id="vehCal"></div>
       <p class="muted rooms-empty" id="vehEmpty" hidden>No vehicles yet. An administrator can add them in Admin › Vehicles.</p>
     </section>
@@ -435,7 +435,7 @@
             <button class="primary-btn" type="submit">Add vehicle</button>
           </form>
           <label class="switch veh-qr-switch"><input type="checkbox" id="vqrOn"><span class="track" aria-hidden="true"></span>QR codes for vehicles <small class="muted">(off: no stickers, and scanned links just open the normal page)</small></label>
-          <p class="muted-sm" id="vqrNote" hidden>Print a <b>QR code</b> for each vehicle and keep it on the dashboard or the key ring. Drivers scan it with their phone camera to pick up, return or book that vehicle. <button type="button" class="link-btn" id="vqrAll">Print QR codes for all vehicles</button></p>
+          <p class="muted-sm" id="vqrNote" hidden>Print a <b>QR code</b> for each vehicle and keep it on the dashboard or the key ring. Drivers scan it with their phone camera to start or end a trip, or book that vehicle. <button type="button" class="link-btn" id="vqrAll">Print QR codes for all vehicles</button></p>
           <div class="table-wrap"><table class="tbl" id="vehTbl"></table></div>
           <h3 class="sec-title">Trip log</h3>
           <form class="filters" id="vtripForm">

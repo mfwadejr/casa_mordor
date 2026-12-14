@@ -1037,7 +1037,7 @@
     document.body.classList.remove("locked");
     for (const m of ["authModal", "setupModal"]) $(m).hidden = true;
     if (vehicleLinkId() && !state.cfg.vehicle_qr) history.replaceState(null, "", location.pathname + location.search);
-    else if (vehicleLinkId()) { if (state.user) openVehicleLink().catch((e) => toast(e.message, false)); else openAuth("in", "Sign in to pick up, return or book the vehicle."); }
+    else if (vehicleLinkId()) { if (state.user) openVehicleLink().catch((e) => toast(e.message, false)); else openAuth("in", "Sign in to start or end a trip, or to book the vehicle."); }
   }
 
   // ------------------------------------------------------------------
@@ -3077,8 +3077,8 @@
       <div class="vm-row">
         <div><b>${esc(t.vehicle)}</b> · ${esc(fmtDate(t.date, { weekday: "short", month: "short", day: "numeric" }))} · ${fmt12(t.start)}–${fmt12(t.end)}
           <small>${esc(t.departure || "")} → ${esc(t.destination)}${t.mine ? "" : ` · for ${esc(t.name)}`}</small></div>
-        <div class="vm-act">${t.picked_up ? `<span class="vm-state">Out since ${fmt12(t.dep_time)}</span><button class="primary-btn sm" data-vret="${t.id}">Return</button>`
-          : `${t.date === state.cfg.today ? `<button class="primary-btn sm" data-vpick="${t.id}">Pick up</button>` : ""}<button class="ghost-btn sm" data-vcancel="${t.id}">Cancel</button>`}
+        <div class="vm-act">${t.picked_up ? `<span class="vm-state">On a trip since ${fmt12(t.dep_time)}</span><button class="primary-btn sm" data-vret="${t.id}" title="Records arrival time, odometer, fuel and any defects">End trip</button>`
+          : `${t.date === state.cfg.today ? `<button class="primary-btn sm" data-vpick="${t.id}" title="Records departure time, odometer and the daily check">Start trip</button>` : ""}<button class="ghost-btn sm" data-vcancel="${t.id}">Cancel</button>`}
           <button class="ghost-btn sm" data-vview="${t.id}">Details</button></div>
       </div>`).join("") : "";
     const cal = $("vehCal"); cal.hidden = !veh.list.length;
@@ -3189,8 +3189,8 @@
       ${row("Fuel added", t.fuel_added != null ? `${t.fuel_added} ${t.fuel_unit}${t.fuel_cost != null ? ` · $${t.fuel_cost.toFixed(2)}` : ""}` : "")}${row("Oil added", t.oil_added != null ? `${t.oil_added} ${t.oil_unit}${t.oil_cost != null ? ` · $${t.oil_cost.toFixed(2)}` : ""}` : "")}
       ${row(t.attention ? "Problem reported" : "Notes", t.notes)}${row("Booked by", t.booked_by)}</div>`,
       [...(t.can_manage && !t.picked_up ? [{ label: "Cancel booking", cls: "danger-solid", act: () => cancelTrip(t.id) }] : []),
-       ...(t.can_manage && !t.picked_up && t.date === state.cfg.today ? [{ label: "Pick up", cls: "primary-btn", act: () => (pickupTrip(t.id), false) }] : []),
-       ...(t.can_manage && t.picked_up && !t.returned ? [{ label: "Return", cls: "primary-btn", act: () => (returnTrip(t.id), false) }] : []),
+       ...(t.can_manage && !t.picked_up && t.date === state.cfg.today ? [{ label: "Start trip", cls: "primary-btn", act: () => (pickupTrip(t.id), false) }] : []),
+       ...(t.can_manage && t.picked_up && !t.returned ? [{ label: "End trip", cls: "primary-btn", act: () => (returnTrip(t.id), false) }] : []),
        { label: "Close" }]);
   }
   async function cancelTrip(id) {
@@ -3201,7 +3201,7 @@
   function pickupTrip(id) {
     const t = tripById(id), v = veh.list.find((x) => x.id === t.vehicle_id), u = v?.units || "mi";
     const dailyDone = v?.daily_done, weeklyDue = v?.weekly_due !== false;
-    vDialog(`Pick up ${t.vehicle}`, `
+    vDialog(`Start trip · ${t.vehicle}`, `<p class="muted-sm vd-lead">Records the departure time and odometer, and the preventive maintenance check, before you drive off.</p>
       <label>Odometer at departure (${u})<input name="miles_out" inputmode="numeric" value="${v?.odometer ?? ""}"></label>
       <div class="ck-head"><b>Preventive maintenance check</b> <button type="button" class="link-btn" id="ckAll">Mark all checked</button></div>
       ${dailyDone ? `<details class="ck-done"><summary>Today's daily check was done by ${esc(dailyDone.by)} at ${fmt12(dailyDone.at)}. Check again (optional)</summary>${checkTable("Daily", veh.check.daily, false)}</details>`
@@ -3209,17 +3209,17 @@
       ${weeklyDue ? checkTable(`Weekly${v?.weekly_last ? ` <small>(last ${esc(fmtDate(v.weekly_last, { month: "short", day: "numeric" }))})</small>` : " <small>(due)</small>"}`, veh.check.weekly, true) : ""}
       <label><span>Comments <span class="opt">(what action you took, or what the mechanic should look at)</span></span><textarea name="comments" rows="2" maxlength="500"></textarea></label>
       <label><span>Condition <span class="opt">(dents, scratches or anything irregular; optional)</span></span><input name="condition" maxlength="500"></label>`,
-      [{ label: "Cancel" }, { label: "Record pick-up", cls: "primary-btn", submit: true, act: async (f) => {
+      [{ label: "Cancel" }, { label: "Start trip", cls: "primary-btn", submit: true, act: async (f) => {
         const checklist = {}; f.querySelectorAll('input[type=radio][name^="ck_"]:checked').forEach((r) => (checklist[r.name.slice(3)] = r.value));
         await api(`/api/vehicles/trips/${id}/pickup`, { method: "POST", body: JSON.stringify({ miles_out: fv(f, "miles_out"), checklist, comments: fv(f, "comments"), condition: fv(f, "condition") }) });
-        toast(Object.values(checklist).includes("mechanic") ? `${t.vehicle} picked up. A mechanic was requested, so it's out of service for new bookings until an administrator clears it.` : `${t.vehicle} picked up. Drive safely.`, true, 6000);
+        toast(Object.values(checklist).includes("mechanic") ? `Trip started in ${t.vehicle}. A mechanic was requested, so it's out of service for new bookings until an administrator clears it.` : `Trip started in ${t.vehicle}. Drive safely.`, true, 6000);
         await loadVehicles();
       } }]);
     $("ckAll").onclick = () => $("vmBody").querySelectorAll('.ck-tbl:not(details .ck-tbl) input[value="checked"]').forEach((r) => (r.checked = true));
   }
   function returnTrip(id) {
     const t = tripById(id), v = veh.list.find((x) => x.id === t.vehicle_id), u = v?.units || "mi";
-    vDialog(`Return ${t.vehicle}`, `
+    vDialog(`End trip · ${t.vehicle}`, `<p class="muted-sm vd-lead">Records the arrival time and odometer, the fuel level, and anything to report.</p>
       <label>Odometer at arrival (${u})<input name="miles_in" inputmode="numeric" placeholder="Out at ${t.miles_out?.toLocaleString() ?? "?"}"></label>
       <label>Fuel level<select name="fuel"><option value="">Choose…</option>${["Full", "3/4", "1/2", "1/4", "Empty"].map((x) => `<option>${x}</option>`).join("")}</select></label>
       <label><span>Defects noted while driving, or emergency road repairs <span class="opt">(optional)</span></span><textarea name="defects" rows="2" maxlength="500"></textarea></label>
@@ -3228,11 +3228,11 @@
         <div class="svc-row"><span>Oil added</span><input name="oil_added" inputmode="decimal" placeholder="Amount"><select name="oil_unit"><option value="qt">qt</option><option value="gal">gal</option><option value="ltr">ltr</option></select><input name="oil_cost" inputmode="decimal" placeholder="Cost $"></div></div>
       <label><span>Other notes <span class="opt">(optional)</span></span><textarea name="notes" rows="2" maxlength="500" placeholder="Anything the next driver or the fleet manager should know"></textarea></label>
       <label class="check"><input type="checkbox" name="attention"> Report a problem: takes ${esc(t.vehicle)} out of service until an administrator checks it</label>`,
-      [{ label: "Cancel" }, { label: "Record return", cls: "primary-btn", submit: true, act: async (f) => {
+      [{ label: "Cancel" }, { label: "End trip", cls: "primary-btn", submit: true, act: async (f) => {
         await api(`/api/vehicles/trips/${id}/return`, { method: "POST", body: JSON.stringify({ miles_in: fv(f, "miles_in"), fuel: fv(f, "fuel"), notes: fv(f, "notes"), defects: fv(f, "defects"),
           fuel_added: fv(f, "fuel_added"), fuel_unit: fv(f, "fuel_unit"), fuel_cost: fv(f, "fuel_cost"), oil_added: fv(f, "oil_added"), oil_unit: fv(f, "oil_unit"), oil_cost: fv(f, "oil_cost"),
           attention: f.querySelector('[name="attention"]').checked }) });
-        toast(`${t.vehicle} returned. Thanks!`); await loadVehicles();
+        toast(`Trip ended. ${t.vehicle} is back. Thanks!`); await loadVehicles();
       } }]);
   }
   function wireVehicles() {
@@ -3441,7 +3441,7 @@
       const q = qrcode(0, "M"); q.addData(vehicleLink(v)); q.make();
       return `<div class="qr-card"><div class="qr-svg">${q.createSvgTag({ cellSize: 6, margin: 2, scalable: true })}</div>
         <div class="qr-name">${esc(v.name)}</div><div class="qr-sub">${esc([v.plate, v.kind].filter(Boolean).join(" · "))}</div>
-        <div class="qr-how">Scan with your phone camera to<br><b>pick up · return · book</b></div></div>`;
+        <div class="qr-how">Scan with your phone camera to<br><b>start trip · end trip · book</b></div></div>`;
     };
     const w = window.open("", "_blank"); if (!w) return toast("Allow pop-ups to print.", false);
     w.document.write(`<!DOCTYPE html><html><head><title>Vehicle QR codes</title><style>

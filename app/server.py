@@ -2466,12 +2466,12 @@ class Handler(SimpleHTTPRequestHandler):
                 raise ApiError(400, f"Vehicles can be booked up to {cfg['max_days_ahead']} days ahead.")
             start, end = str(p.get("start", "")), str(p.get("end", ""))
             if not TIME_RE.match(start) or not TIME_RE.match(end):
-                raise ApiError(400, "Choose a pick-up and return time.")
+                raise ApiError(400, "Choose a departure and return time.")
             s, e, slot = to_min(start), to_min(end), cfg["slot_minutes"]
             if s % slot or e % slot:
                 raise ApiError(400, f"Times must be in {slot}-minute steps.")
             if e <= s:
-                raise ApiError(400, "The return time must be after the pick-up time.")
+                raise ApiError(400, "The return time must be after the departure time.")
             if d == today and not cfg["allow_past_times"]:
                 now = now_local(cfg["timezone"])
                 if e <= now.hour * 60 + now.minute:
@@ -2517,7 +2517,7 @@ class Handler(SimpleHTTPRequestHandler):
         with _db_lock, db() as conn:
             t = self._trip_for(conn, tid, user)
             if t["picked_up"] and not user["is_admin"]:
-                raise ApiError(400, "This vehicle has been picked up. Return it instead of cancelling.")
+                raise ApiError(400, "This trip has started. End the trip instead of cancelling it.")
             conn.execute("DELETE FROM vtrips WHERE id=?", (tid,))
         self.send_json(200, {"ok": True})
 
@@ -2567,10 +2567,10 @@ class Handler(SimpleHTTPRequestHandler):
                     conn.execute("UPDATE vehicles SET status='maintenance', note=? WHERE id=?", (f"Mechanic required ({t['name']}): {what}"[:200], v["id"]))
             else:
                 if not t["picked_up"]:
-                    raise ApiError(400, "Record the pick-up mileage first.")
+                    raise ApiError(400, "Start the trip first, to record the departure odometer.")
                 n = miles("miles_in")
                 if t["miles_out"] is not None and n < t["miles_out"]:
-                    raise ApiError(400, f"The return mileage can't be less than the pick-up mileage ({t['miles_out']:,}).")
+                    raise ApiError(400, f"The arrival odometer can't be less than the departure reading ({t['miles_out']:,}).")
                 fuel = str(p.get("fuel", ""))
                 if fuel not in FUEL_LEVELS:
                     raise ApiError(400, "Choose the fuel level.")
