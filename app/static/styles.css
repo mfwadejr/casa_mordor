@@ -1060,3 +1060,65 @@ svg[data-wide="1"] .seat .org-dot { r: 7.5; }
 .od-field select { min-width: 200px; }
 .od-static[hidden] { display: none; }
 .link-btn { font: inherit; font-size: 12.5px; font-weight: 600; color: var(--navy); background: none; border: 0; padding: 0 0 0 8px; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+/* ----- vehicles ----- */
+body.in-veh #whereGroup { display: none !important; }
+.veh-hint { margin: 0 0 10px; }
+.veh-mine { border: 1px solid var(--line); border-radius: 12px; padding: 10px 14px; margin: 0 0 14px; background: #f8fafc; }
+.veh-mine h3 { margin: 0 0 6px; font-size: 14px; }
+.vm-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 7px 0; border-top: 1px solid var(--line); font-size: 13.5px; }
+.vm-row:first-of-type { border-top: 0; }
+.vm-row small { display: block; color: var(--muted); }
+.vm-act { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
+.vm-state { font-size: 12px; font-weight: 700; color: #1d7a4a; }
+.primary-btn.sm, .ghost-btn.sm { padding: 6px 11px; font-size: 12.5px; }
+.veh-cal .rc-bk { cursor: pointer; }
+.veh-cal .rc-bk.out { background: #e3f4ea; border-color: #46a46f; }
+.veh-oos { color: #a33; font-weight: 600; }
+.veh-modal { width: min(560px, 94vw); }
+.veh-form { display: flex; flex-direction: column; gap: 10px; margin: 6px 0 4px; }
+.veh-form label { display: flex; flex-direction: column; gap: 5px; font-size: 12.5px; font-weight: 600; color: var(--ink-2); }
+.veh-form label.check { flex-direction: row; align-items: flex-start; gap: 8px; font-weight: 500; }
+.veh-form input:not([type=checkbox]):not([type=radio]), .veh-form select, .veh-form textarea { font: inherit; font-size: 14px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; }
+.veh-form .opt { font-weight: 400; color: var(--muted); }
+.vf-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.vf-radio { display: flex; gap: 18px; }
+.vf-radio label { flex-direction: row; align-items: center; gap: 6px; font-weight: 500; }
+.vd-row { display: flex; gap: 12px; padding: 5px 0; border-bottom: 1px solid var(--line); font-size: 13.5px; }
+.vd-row span { width: 140px; flex: none; color: var(--muted); }
+.veh-add { flex-wrap: wrap; align-items: flex-end; }
+#vehTbl input, #vehTbl select { font: inherit; font-size: 13px; padding: 5px 7px; border: 1px solid var(--line); border-radius: 6px; }
+#vehTbl .odo { display: inline-flex; gap: 4px; }
+#vehTbl input[data-k="note"] { display: block; margin-top: 4px; width: 150px; }
+#vehTbl input[data-k="note"][hidden] { display: none; }
+#vtripTbl tr.tot td { font-weight: 700; border-top: 2px solid var(--line); }
+#vtripTbl .vt-trips th { text-align: left; padding-top: 18px; }
+.nowrap { white-space: nowrap; }
+.sec-title { margin: 6px 0 10px; font-size: 15px; }
+.ck-head { display: flex; justify-content: space-between; align-items: baseline; margin-top: 4px; font-size: 13px; }
+.ck-tbl { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.ck-tbl th { font-size: 11px; font-weight: 700; color: var(--muted); text-align: center; padding: 4px; border-bottom: 1px solid var(--line); }
+.ck-tbl th:first-child { text-align: left; color: var(--ink); font-size: 12.5px; }
+.ck-tbl td { padding: 4px; border-bottom: 1px solid #eef1f5; }
+.ck-tbl td.c { text-align: center; width: 74px; }
+.ck-tbl .shade { display: inline-block; width: 18px; height: 12px; background: #e3e6eb; border-radius: 3px; }
+.ck-done summary { cursor: pointer; font-size: 12.5px; color: #1d7a4a; font-weight: 600; margin: 2px 0 6px; }
+.svc { font-size: 12.5px; display: flex; flex-direction: column; gap: 6px; }
+.svc-row { display: grid; grid-template-columns: 80px 1fr 72px 1fr; gap: 6px; align-items: center; }
+.svc-row span { color: var(--ink-2); font-weight: 600; }
+.veh-modal { max-height: 92vh; overflow: auto; }
+/* vehicle forms on a phone: full screen, so a scanned QR code goes straight to a usable form */
+#vModal { position: fixed; inset: 0; }
+#view-vehicles { min-width: 0; }
+.veh-cal { overflow-x: auto; }
+@media (max-width: 640px) {
+  #vModal { align-items: stretch; justify-content: stretch; padding: 0; }
+  #vModal .veh-modal { width: 100vw; max-width: 100vw; height: 100dvh; max-height: 100dvh; border-radius: 0; margin: 0; padding: 18px 16px calc(16px + env(safe-area-inset-bottom)); box-sizing: border-box; }
+  #vModal .modal-actions { position: sticky; bottom: calc(-16px - env(safe-area-inset-bottom)); background: #fff; padding: 10px 0 12px; margin-bottom: -4px; border-top: 1px solid var(--line); }
+  #vModal .modal-actions button { flex: 1; padding: 12px; font-size: 15px; }
+  .vf-2 { grid-template-columns: 1fr; }
+  .veh-form input:not([type=checkbox]):not([type=radio]), .veh-form select, .veh-form textarea { font-size: 16px; }
+  .ck-tbl td.c { width: 52px; } .ck-tbl input[type=radio] { width: 20px; height: 20px; }
+  .svc-row { grid-template-columns: 70px 1fr 64px 1fr; }
+  .vm-row { flex-direction: column; align-items: stretch; } .vm-act { justify-content: flex-start; }
+}
+@media (max-width: 640px) { html, body { overflow-x: hidden; max-width: 100%; } }

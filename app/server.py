@@ -291,6 +291,92 @@ def init_db():
         fix_second_floor_t219(conn)
         fix_second_floor_t219_corner(conn)
         rooms_open_to_everyone(conn)
+        vehicle_tables(conn)
+
+
+def vehicle_tables(conn):
+    """Vehicle reservations: a fleet and its trips, kept apart from desks and rooms."""
+    conn.execute("CREATE TABLE IF NOT EXISTS vehicles (id TEXT PRIMARY KEY, name TEXT NOT NULL, plate TEXT NOT NULL DEFAULT '', "
+                 "kind TEXT NOT NULL DEFAULT '', seats INTEGER NOT NULL DEFAULT 0, odometer INTEGER NOT NULL DEFAULT 0, "
+                 "status TEXT NOT NULL DEFAULT 'active', note TEXT NOT NULL DEFAULT '', sort INTEGER NOT NULL DEFAULT 0)")
+    conn.execute("CREATE TABLE IF NOT EXISTS vtrips (id TEXT PRIMARY KEY, vehicle_id TEXT NOT NULL, user_id TEXT NOT NULL, "
+                 "name TEXT NOT NULL, booked_by TEXT NOT NULL DEFAULT '', day TEXT NOT NULL, start_min INTEGER NOT NULL, "
+                 "end_min INTEGER NOT NULL, destination TEXT NOT NULL DEFAULT '', purpose TEXT NOT NULL DEFAULT '', "
+                 "miles_out INTEGER, miles_in INTEGER, fuel TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '', "
+                 "attention INTEGER NOT NULL DEFAULT 0, picked_up TEXT NOT NULL DEFAULT '', returned TEXT NOT NULL DEFAULT '', "
+                 "created TEXT NOT NULL)")
+    conn.execute("CREATE INDEX IF NOT EXISTS vtrips_day ON vtrips(day, vehicle_id)")
+    # Form 108 (Daily Vehicle Use Record) fields
+    have = {r[1] for r in conn.execute("PRAGMA table_info(vehicles)")}
+    for col, decl in (("vin", "TEXT NOT NULL DEFAULT ''"), ("inventory", "TEXT NOT NULL DEFAULT ''"), ("units", "TEXT NOT NULL DEFAULT 'mi'")):
+        if col not in have:
+            conn.execute(f"ALTER TABLE vehicles ADD COLUMN {col} {decl}")
+    have = {r[1] for r in conn.execute("PRAGMA table_info(vtrips)")}
+    for col, decl in (("departure", "TEXT NOT NULL DEFAULT ''"), ("use_type", "TEXT NOT NULL DEFAULT 'official'"),
+                      ("authorized_by", "TEXT NOT NULL DEFAULT ''"), ("passengers", "TEXT NOT NULL DEFAULT ''"),
+                      # back of Form 108: checklist (Part II), condition, comments (19), defects (21), service (Part IV)
+                      ("checklist", "TEXT NOT NULL DEFAULT ''"), ("condition", "TEXT NOT NULL DEFAULT ''"),
+                      ("comments", "TEXT NOT NULL DEFAULT ''"), ("defects", "TEXT NOT NULL DEFAULT ''"),
+                      ("fuel_added", "REAL"), ("fuel_unit", "TEXT NOT NULL DEFAULT 'gal'"), ("fuel_cost", "REAL"),
+                      ("oil_added", "REAL"), ("oil_unit", "TEXT NOT NULL DEFAULT 'qt'"), ("oil_cost", "REAL")):
+        if col not in have:
+            conn.execute(f"ALTER TABLE vtrips ADD COLUMN {col} {decl}")
+
+
+FUEL_LEVELS = ("Empty", "1/4", "1/2", "3/4", "Full")
+# Form 108 Part II. The third value: can "mechanic required" be marked (the shaded boxes on the form can't)?
+CHECK_DAILY = [("plates", "License plates, forms (including accident report)", False), ("lights", "Lights, signals, windshield wipers, horn", True),
+               ("tools", "Tools and safety equipment", False), ("clean", "Clean vehicle", False), ("oil", "Engine oil level", True),
+               ("coolant", "Radiator coolant level and hoses", True), ("tires", "Tire condition, pressure and tread wear", True),
+               ("battery", "Battery fluid level", True), ("steering", "Power steering fluid level, hoses, and lines", True),
+               ("trans", "Automatic transmission fluid level", True), ("gauges", "Gauges and indicator lights", True), ("fuel", "Fuel level", False)]
+CHECK_WEEKLY = [("belts", "Tension and condition of drive belts", True), ("brake", "Brake master cylinder fluid level", True),
+                ("battclean", "Tighten battery brackets and cables; clean and grease corroded terminals", True),
+                ("leaks", "Engine compartment and surface under vehicle for leaks", True)]
+CHECK_MARKS = ("checked", "action", "mechanic")
+
+
+def vehicle_checks(conn, vid, day):
+    """Who did today's daily check on a vehicle, and whether its weekly check is due (none in the last 7 days)."""
+    daily = weekly = None
+    for r in conn.execute("SELECT name, picked_up, checklist, day FROM vtrips WHERE vehicle_id=? AND checklist<>'' AND day<=? "
+                          "ORDER BY day DESC, picked_up DESC", (vid, day)):
+        c = json.loads(r["checklist"] or "{}")
+        if daily is None and r["day"] == day and any(k in c for k, *_ in CHECK_DAILY):
+            daily = {"by": r["name"], "at": r["picked_up"][11:16]}
+        if weekly is None and any(k in c for k, *_ in CHECK_WEEKLY):
+            weekly = r["day"]
+        if (daily or r["day"] != day) and weekly:
+            break
+    due = weekly is None or (date.fromisoformat(day) - date.fromisoformat(weekly)).days >= 7
+    return {"daily_done": daily, "weekly_last": weekly, "weekly_due": due}
+
+
+def vehicle_public(r):
+    return {"id": r["id"], "name": r["name"], "plate": r["plate"], "kind": r["kind"], "seats": r["seats"],
+            "odometer": r["odometer"], "status": r["status"], "note": r["note"], "sort": r["sort"],
+            "vin": r["vin"], "inventory": r["inventory"], "units": r["units"]}
+
+
+def trip_public(r, viewer, vehicle_name=""):
+    """Everyone sees who has a vehicle when and where it's going; the purpose, mileage and notes are for
+    the driver, whoever booked it, and administrators."""
+    mine = r["user_id"] == viewer["id"] or r["booked_by"] == viewer["username"]
+    full = mine or bool(viewer["is_admin"]) or books_for_all(viewer)
+    out = {"id": r["id"], "vehicle_id": r["vehicle_id"], "vehicle": vehicle_name, "name": r["name"], "date": r["day"],
+           "start": to_hhmm(r["start_min"]), "end": to_hhmm(r["end_min"]), "destination": r["destination"],
+           "mine": r["user_id"] == viewer["id"], "can_manage": full,
+           "picked_up": bool(r["picked_up"]), "returned": bool(r["returned"])}
+    if full:
+        out.update(purpose=r["purpose"], booked_by=r["booked_by"], miles_out=r["miles_out"], miles_in=r["miles_in"],
+                   fuel=r["fuel"], notes=r["notes"], attention=bool(r["attention"]), departure=r["departure"],
+                   use_type=r["use_type"], authorized_by=r["authorized_by"], passengers=r["passengers"],
+                   # actual departure / arrival times (Form 108 box 10), when recorded
+                   dep_time=r["picked_up"][11:16] if r["picked_up"] else "", arr_time=r["returned"][11:16] if r["returned"] else "",
+                   checklist=json.loads(r["checklist"] or "{}"), condition=r["condition"], comments=r["comments"], defects=r["defects"],
+                   fuel_added=r["fuel_added"], fuel_unit=r["fuel_unit"], fuel_cost=r["fuel_cost"],
+                   oil_added=r["oil_added"], oil_unit=r["oil_unit"], oil_cost=r["oil_cost"])
+    return out
 
 
 def rooms_open_to_everyone(conn):
@@ -1196,6 +1282,19 @@ class Handler(SimpleHTTPRequestHandler):
             if method == "DELETE" and m:
                 return self.cancel(m.group(1), self.require_user())
 
+            # ----- vehicles -----
+            if method == "GET" and path == "/api/vehicles":
+                return self.vehicles_day(q, self.require_user())
+            if method == "GET" and path == "/api/vehicles/mine":
+                return self.vehicle_trips_mine(self.require_user())
+            if method == "POST" and path == "/api/vehicles/trips":
+                return self.vehicle_book(self.read_json(), self.require_user())
+            m = re.fullmatch(r"/api/vehicles/trips/([0-9a-f]{16})(/pickup|/return)?", path)
+            if m and method == "DELETE" and not m.group(2):
+                return self.vehicle_cancel(m.group(1), self.require_user())
+            if m and method == "POST" and m.group(2):
+                return self.vehicle_checkpoint(m.group(1), m.group(2)[1:], self.read_json(), self.require_user())
+
             # ----- user accounts -----
             if method == "POST" and path == "/api/setup":
                 return self.first_setup(self.read_json())
@@ -1275,6 +1374,15 @@ class Handler(SimpleHTTPRequestHandler):
                     return self.admin_export(q)
                 if method == "GET" and path == "/api/admin/usage":
                     return self.admin_usage(q)
+                if method == "POST" and path == "/api/admin/vehicles":
+                    return self.admin_save_vehicle(None, self.read_json())
+                m = re.fullmatch(r"/api/admin/vehicles/([0-9a-f]{12})", path)
+                if m and method == "PUT":
+                    return self.admin_save_vehicle(m.group(1), self.read_json())
+                if m and method == "DELETE":
+                    return self.admin_delete_vehicle(m.group(1))
+                if method == "GET" and path == "/api/admin/vehicles/trips":
+                    return self.admin_vehicle_trips(q)
                 if method == "GET" and path == "/api/admin/users":
                     return self.admin_users()
                 if method == "POST" and path == "/api/admin/users":
@@ -1333,6 +1441,7 @@ class Handler(SimpleHTTPRequestHandler):
             "max_days_ahead": cfg["max_days_ahead"], "today": today_local().isoformat(),
             "now": now_local().isoformat(timespec="minutes"), "timezone": cfg["timezone"],
             "seats": seats, "closures": closures, "organizations": orgs, "locations": locations, "offices": office_list(conn),
+            "vehicles": conn.execute("SELECT COUNT(*) FROM vehicles").fetchone()[0],
             "needs_setup": needs_setup})
 
     def list_range(self, q):
@@ -2304,6 +2413,266 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+    # ----- vehicles -----
+    def vehicles_day(self, q, user):
+        d = parse_day(q.get("date") or today_local().isoformat())
+        with db() as conn:
+            vs = conn.execute("SELECT * FROM vehicles ORDER BY sort, name").fetchall()
+            names = {v["id"]: v["name"] for v in vs}
+            trips = conn.execute("SELECT * FROM vtrips WHERE day=? ORDER BY start_min", (d.isoformat(),)).fetchall()
+            checks = {v["id"]: vehicle_checks(conn, v["id"], today_local().isoformat()) for v in vs}
+        self.send_json(200, {"date": d.isoformat(), "vehicles": [{**vehicle_public(v), **checks[v["id"]]} for v in vs],
+                             "trips": [trip_public(t, user, names.get(t["vehicle_id"], "")) for t in trips],
+                             "checklist": {"daily": [{"key": k, "label": l, "mechanic": m} for k, l, m in CHECK_DAILY],
+                                           "weekly": [{"key": k, "label": l, "mechanic": m} for k, l, m in CHECK_WEEKLY]}})
+
+    def vehicle_trips_mine(self, user):
+        since = (today_local() - timedelta(days=14)).isoformat()
+        with db() as conn:
+            names = {v["id"]: v["name"] for v in conn.execute("SELECT id, name FROM vehicles")}
+            rows = conn.execute("SELECT * FROM vtrips WHERE (user_id=? OR booked_by=?) AND (day>=? OR (picked_up<>'' AND returned='')) "
+                                "ORDER BY day, start_min", (user["id"], user["username"], since)).fetchall()
+        self.send_json(200, {"trips": [trip_public(t, user, names.get(t["vehicle_id"], "")) for t in rows]})
+
+    def vehicle_book(self, p, user):
+        with _db_lock, db() as conn:
+            v = conn.execute("SELECT * FROM vehicles WHERE id=?", (str(p.get("vehicle_id", "")),)).fetchone()
+            if not v:
+                raise ApiError(400, "Pick a vehicle.")
+            if v["status"] != "active":
+                raise ApiError(400, f"{v['name']} is out of service{': ' + v['note'] if v['note'] else ''}.")
+            # who it's for: yourself, or (admins, booking agents, group admins) someone you may book for
+            target, by = user, ""
+            fid = str(p.get("for_user_id") or "").strip()
+            if fid and fid != user["id"]:
+                allowed = {r["id"]: r for r in bookable_people(conn, user)}
+                if fid not in allowed:
+                    raise ApiError(403, "You can't book for that person.")
+                target, by = conn.execute("SELECT * FROM users WHERE id=?", (fid,)).fetchone(), user["username"]
+            cfg = get_settings(conn)
+            d, today = parse_day(p.get("date", "")), today_local(cfg["timezone"])
+            if d < today:
+                raise ApiError(400, "Vehicles can't be booked for past dates.")
+            if (d - today).days > cfg["max_days_ahead"] and not full_booker(user):
+                raise ApiError(400, f"Vehicles can be booked up to {cfg['max_days_ahead']} days ahead.")
+            start, end = str(p.get("start", "")), str(p.get("end", ""))
+            if not TIME_RE.match(start) or not TIME_RE.match(end):
+                raise ApiError(400, "Choose a pick-up and return time.")
+            s, e, slot = to_min(start), to_min(end), cfg["slot_minutes"]
+            if s % slot or e % slot:
+                raise ApiError(400, f"Times must be in {slot}-minute steps.")
+            if e <= s:
+                raise ApiError(400, "The return time must be after the pick-up time.")
+            if d == today and not cfg["allow_past_times"]:
+                now = now_local(cfg["timezone"])
+                if e <= now.hour * 60 + now.minute:
+                    raise ApiError(400, "That time has already passed.")
+            dest = str(p.get("destination", "")).strip()[:120]
+            purpose = str(p.get("purpose", "")).strip()[:300]
+            if not dest:
+                raise ApiError(400, "Where is the vehicle going? Add a destination.")
+            if not purpose:
+                raise ApiError(400, "Add the purpose of the trip.")
+            departure = str(p.get("departure", "")).strip()[:120]
+            if not departure:
+                raise ApiError(400, "Add the point of departure.")
+            use_type = p.get("use_type", "official")
+            if use_type not in ("official", "other"):
+                raise ApiError(400, "Choose official business or other authorized use.")
+            authorized = str(p.get("authorized_by", "")).strip()[:80]
+            if not authorized:
+                raise ApiError(400, "Add who authorized the trip.")
+            passengers = str(p.get("passengers", "")).strip()[:300]
+            clash = conn.execute("SELECT name, start_min, end_min FROM vtrips WHERE vehicle_id=? AND day=? AND start_min<? AND end_min>?",
+                                 (v["id"], d.isoformat(), e, s)).fetchone()
+            if clash:   # checked and saved under one lock, so two people can't both get the same time
+                raise ApiError(409, f"{v['name']} is already booked {to_hhmm(clash['start_min'])}–{to_hhmm(clash['end_min'])} by {clash['name']}.")
+            tid = secrets.token_hex(8)
+            name = f"{target['first_name']} {target['last_name']}".strip()
+            conn.execute("INSERT INTO vtrips (id, vehicle_id, user_id, name, booked_by, day, start_min, end_min, destination, purpose, created, "
+                         "departure, use_type, authorized_by, passengers) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                         (tid, v["id"], target["id"], name, by, d.isoformat(), s, e, dest, purpose,
+                          now_local().isoformat(timespec="seconds"), departure, use_type, authorized, passengers))
+            row = conn.execute("SELECT * FROM vtrips WHERE id=?", (tid,)).fetchone()
+        self.send_json(201, {"trip": trip_public(row, user, v["name"])})
+
+    def _trip_for(self, conn, tid, user):
+        t = conn.execute("SELECT * FROM vtrips WHERE id=?", (tid,)).fetchone()
+        if not t:
+            raise ApiError(404, "That booking no longer exists.")
+        if not (t["user_id"] == user["id"] or t["booked_by"] == user["username"] or user["is_admin"] or books_for_all(user)):
+            raise ApiError(403, "That isn't your booking.")
+        return t
+
+    def vehicle_cancel(self, tid, user):
+        with _db_lock, db() as conn:
+            t = self._trip_for(conn, tid, user)
+            if t["picked_up"] and not user["is_admin"]:
+                raise ApiError(400, "This vehicle has been picked up. Return it instead of cancelling.")
+            conn.execute("DELETE FROM vtrips WHERE id=?", (tid,))
+        self.send_json(200, {"ok": True})
+
+    def vehicle_checkpoint(self, tid, step, p, user):
+        """pickup: mileage out. return: mileage in, fuel, condition notes; a problem flags the vehicle for an admin."""
+        def miles(k):
+            try:
+                n = int(str(p.get(k, "")).replace(",", "").strip())
+            except ValueError:
+                raise ApiError(400, "Enter the mileage as a whole number.")
+            if not 0 <= n < 10_000_000:
+                raise ApiError(400, "That mileage doesn't look right.")
+            return n
+        stamp = now_local().isoformat(timespec="seconds")
+        with _db_lock, db() as conn:
+            t = self._trip_for(conn, tid, user)
+            v = conn.execute("SELECT * FROM vehicles WHERE id=?", (t["vehicle_id"],)).fetchone()
+            if step == "pickup":
+                if t["returned"]:
+                    raise ApiError(400, "This trip is already finished.")
+                n = miles("miles_out")
+                # Part II: the daily check once per vehicle per day, the weekly one when it's due
+                st = vehicle_checks(conn, t["vehicle_id"], t["day"])
+                got = p.get("checklist") or {}
+                if not isinstance(got, dict):
+                    raise ApiError(400, "Bad checklist.")
+                need = ([] if st["daily_done"] else CHECK_DAILY) + (CHECK_WEEKLY if st["weekly_due"] else [])
+                optional = (CHECK_DAILY if st["daily_done"] else []) + ([] if st["weekly_due"] else CHECK_WEEKLY)
+                clean = {}
+                for k, label, mech in need + optional:
+                    mark = got.get(k)
+                    if mark is None or mark == "":
+                        if (k, label, mech) in need:
+                            raise ApiError(400, f"Check every item on the list. Missing: {label}.")
+                        continue
+                    if mark not in CHECK_MARKS or (mark == "mechanic" and not mech):
+                        raise ApiError(400, f"{label}: choose checked or action taken.")
+                    clean[k] = mark
+                comments = str(p.get("comments", "")).strip()[:500]
+                if any(m != "checked" for m in clean.values()) and not comments:
+                    raise ApiError(400, "Say what action you took or what the mechanic needs to look at, in the comments.")
+                condition = str(p.get("condition", "")).strip()[:500]
+                conn.execute("UPDATE vtrips SET miles_out=?, picked_up=?, checklist=?, condition=?, comments=? WHERE id=?",
+                             (n, t["picked_up"] or stamp, json.dumps(clean) if clean else "", condition, comments, tid))
+                if v and "mechanic" in clean.values():   # a mechanic is needed: no new bookings until an admin clears it
+                    what = ", ".join(l for k, l, _ in CHECK_DAILY + CHECK_WEEKLY if clean.get(k) == "mechanic")
+                    conn.execute("UPDATE vehicles SET status='maintenance', note=? WHERE id=?", (f"Mechanic required ({t['name']}): {what}"[:200], v["id"]))
+            else:
+                if not t["picked_up"]:
+                    raise ApiError(400, "Record the pick-up mileage first.")
+                n = miles("miles_in")
+                if t["miles_out"] is not None and n < t["miles_out"]:
+                    raise ApiError(400, f"The return mileage can't be less than the pick-up mileage ({t['miles_out']:,}).")
+                fuel = str(p.get("fuel", ""))
+                if fuel not in FUEL_LEVELS:
+                    raise ApiError(400, "Choose the fuel level.")
+                notes = str(p.get("notes", "")).strip()[:500]
+                defects = str(p.get("defects", "")).strip()[:500]
+                attention = 1 if p.get("attention") else 0
+                if attention and not (notes or defects):
+                    raise ApiError(400, "Describe the problem so it can be fixed.")
+                # Part IV: fuel and oil added on the trip
+                def amount(k, cap):
+                    v_ = str(p.get(k, "") or "").replace("$", "").replace(",", "").strip()
+                    if not v_:
+                        return None
+                    try:
+                        x = float(v_)
+                    except ValueError:
+                        raise ApiError(400, "Amounts and costs must be numbers.")
+                    if not 0 <= x <= cap:
+                        raise ApiError(400, "One of the amounts doesn't look right.")
+                    return round(x, 2)
+                fa, fc, oa, oc = amount("fuel_added", 500), amount("fuel_cost", 5000), amount("oil_added", 50), amount("oil_cost", 1000)
+                fu = p.get("fuel_unit") if p.get("fuel_unit") in ("gal", "ltr") else "gal"
+                ou = p.get("oil_unit") if p.get("oil_unit") in ("qt", "gal", "ltr") else "qt"
+                conn.execute("UPDATE vtrips SET miles_in=?, fuel=?, notes=?, attention=?, returned=?, defects=?, fuel_added=?, fuel_unit=?, "
+                             "fuel_cost=?, oil_added=?, oil_unit=?, oil_cost=? WHERE id=?",
+                             (n, fuel, notes, attention, stamp, defects, fa, fu, fc, oa, ou, oc, tid))
+                if v:
+                    conn.execute("UPDATE vehicles SET odometer=MAX(odometer, ?) WHERE id=?", (n, v["id"]))
+                    if attention:   # a reported problem takes it off the road until an admin clears it
+                        conn.execute("UPDATE vehicles SET status='maintenance', note=? WHERE id=?", (f"Reported by {t['name']}: {defects or notes}"[:200], v["id"]))
+            row = conn.execute("SELECT * FROM vtrips WHERE id=?", (tid,)).fetchone()
+        self.send_json(200, {"trip": trip_public(row, user, v["name"] if v else "")})
+
+    def admin_save_vehicle(self, vid, p):
+        name = str(p.get("name", "")).strip()[:40]
+        if not name:
+            raise ApiError(400, "Give the vehicle a name.")
+        status = p.get("status", "active")
+        if status not in ("active", "maintenance"):
+            raise ApiError(400, "Unknown status.")
+        try:
+            seats, odo = max(0, min(99, int(p.get("seats") or 0))), max(0, int(str(p.get("odometer") or 0).replace(",", "")))
+        except ValueError:
+            raise ApiError(400, "Seats and odometer must be numbers.")
+        units = p.get("units", "mi")
+        if units not in ("mi", "km"):
+            raise ApiError(400, "Odometer units are mi or km.")
+        vals = (name, str(p.get("plate", "")).strip()[:20], str(p.get("kind", "")).strip()[:40], seats, odo, status,
+                str(p.get("note", "")).strip()[:200], str(p.get("vin", "")).strip().upper()[:17], str(p.get("inventory", "")).strip()[:30], units)
+        with _db_lock, db() as conn:
+            if conn.execute("SELECT 1 FROM vehicles WHERE name=? COLLATE NOCASE AND id<>?", (name, vid or "")).fetchone():
+                raise ApiError(400, f"There is already a vehicle called {name}.")
+            if vid:
+                if not conn.execute("UPDATE vehicles SET name=?, plate=?, kind=?, seats=?, odometer=?, status=?, note=?, vin=?, inventory=?, units=? WHERE id=?",
+                                    (*vals, vid)).rowcount:
+                    raise ApiError(404, "That vehicle no longer exists.")
+            else:
+                vid = secrets.token_hex(6)
+                sort = conn.execute("SELECT COALESCE(MAX(sort),0)+1 FROM vehicles").fetchone()[0]
+                conn.execute("INSERT INTO vehicles (name, plate, kind, seats, odometer, status, note, vin, inventory, units, id, sort) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                             (*vals, vid, sort))
+            v = conn.execute("SELECT * FROM vehicles WHERE id=?", (vid,)).fetchone()
+        self.send_json(200, {"vehicle": vehicle_public(v)})
+
+    def admin_delete_vehicle(self, vid):
+        with _db_lock, db() as conn:
+            n = conn.execute("SELECT COUNT(*) FROM vtrips WHERE vehicle_id=? AND day>=?", (vid, today_local().isoformat())).fetchone()[0]
+            if n:
+                raise ApiError(400, f"This vehicle has {n} upcoming booking(s). Cancel them first, or mark it out of service.")
+            conn.execute("DELETE FROM vehicles WHERE id=?", (vid,))
+        self.send_json(200, {"ok": True})
+
+    def admin_vehicle_trips(self, q):
+        end = parse_day(q.get("to") or today_local().isoformat(), "to date")
+        start = parse_day(q.get("from") or (end - timedelta(days=29)).isoformat(), "from date")
+        with db() as conn:
+            vplates = conn.execute("SELECT id, name, plate FROM vehicles").fetchall()
+            names = {v["id"]: v["name"] for v in vplates}
+            rows = conn.execute("SELECT * FROM vtrips WHERE day BETWEEN ? AND ? ORDER BY day DESC, start_min DESC",
+                                (start.isoformat(), end.isoformat())).fetchall()
+        trips = [trip_public(t, self.admin, names.get(t["vehicle_id"], "(deleted)")) for t in rows]
+        if q.get("format") != "csv":
+            return self.send_json(200, {"from": start.isoformat(), "to": end.isoformat(), "trips": trips})
+        buf = io.StringIO(); w = csv.writer(buf)
+        w.writerow(["Date", "Vehicle", "Tag number", "Driver", "Point of departure", "Purpose", "Destination", "Use",
+                    "Authorized by", "Booked from", "Booked to", "Time dep", "Time arr", "Travel time (h)",
+                    "Odometer dep", "Odometer arr", "Distance", "Passengers", "Fuel at return", "Problem reported", "Notes", "Booked by",
+                    "Checklist: action taken", "Checklist: mechanic required", "Condition", "Comments", "Defects / road repairs",
+                    "Fuel added", "Fuel unit", "Fuel cost", "Oil added", "Oil unit", "Oil cost"])
+        labels = {k: l for k, l, _ in CHECK_DAILY + CHECK_WEEKLY}
+        tag = {v["id"]: v["plate"] for v in vplates}
+        for t in trips:
+            dist = t["miles_in"] - t["miles_out"] if t["miles_in"] is not None and t["miles_out"] is not None else ""
+            tt = round((to_min(t["arr_time"]) - to_min(t["dep_time"])) / 60, 2) if t["dep_time"] and t["arr_time"] else ""
+            w.writerow([t["date"], t["vehicle"], tag.get(t["vehicle_id"], ""), t["name"], t["departure"], t["purpose"], t["destination"],
+                        "Official business" if t["use_type"] == "official" else "Other authorized use", t["authorized_by"],
+                        t["start"], t["end"], t["dep_time"], t["arr_time"], tt,
+                        "" if t["miles_out"] is None else t["miles_out"], "" if t["miles_in"] is None else t["miles_in"],
+                        dist, t["passengers"], t["fuel"], "Yes" if t["attention"] else "", t["notes"], t["booked_by"],
+                        "; ".join(labels[k] for k, m in t["checklist"].items() if m == "action" and k in labels),
+                        "; ".join(labels[k] for k, m in t["checklist"].items() if m == "mechanic" and k in labels),
+                        t["condition"], t["comments"], t["defects"],
+                        "" if t["fuel_added"] is None else t["fuel_added"], t["fuel_unit"] if t["fuel_added"] is not None else "",
+                        "" if t["fuel_cost"] is None else t["fuel_cost"], "" if t["oil_added"] is None else t["oil_added"],
+                        t["oil_unit"] if t["oil_added"] is not None else "", "" if t["oil_cost"] is None else t["oil_cost"]])
+        body = buf.getvalue().encode("utf-8-sig")
+        self.send_response(200); self._responded = True
+        self.send_header("Content-Type", "text/csv; charset=utf-8")
+        self.send_header("Content-Disposition", f'attachment; filename="vehicle_trips_{start}_{end}.csv"')
+        self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
 
     def admin_usage(self, q):
         end = parse_day(q.get("to") or today_local().isoformat(), "to date")

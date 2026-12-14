@@ -21,6 +21,7 @@
       <button class="tab active" data-view="book" role="tab">Floor plan</button>
       <button class="tab" data-view="roster" role="tab">Roster</button>
       <button class="tab" data-view="rooms" role="tab">Rooms</button>
+      <button class="tab" data-view="vehicles" role="tab" hidden>Vehicles</button>
       <button class="tab" data-view="mine" role="tab">My reservations</button>
       <button class="tab tab-admin" data-view="admin" role="tab" hidden>&#9881; Admin</button>
     </nav>
@@ -119,6 +120,17 @@
     </section>
 
     <!-- ROSTER VIEW -->
+    <section class="card view" id="view-vehicles" hidden>
+      <div class="card-head rooms-head">
+        <div><h2>Vehicles</h2><p class="muted" id="vehSub"></p></div>
+        <div class="rooms-tools"><button type="button" class="primary-btn" id="vehNew">Book a vehicle</button></div>
+      </div>
+      <div class="veh-mine" id="vehMine" hidden></div>
+      <p class="muted-sm veh-hint">Click an empty time under a vehicle to book it. Pick it up and return it from <b>Your trips</b> to record the mileage.</p>
+      <div class="rooms-cal veh-cal" id="vehCal"></div>
+      <p class="muted rooms-empty" id="vehEmpty" hidden>No vehicles yet. An administrator can add them in Admin › Vehicles.</p>
+    </section>
+
     <section class="card view" id="view-rooms" hidden>
       <div class="card-head rooms-head">
         <div><h2>Conference rooms</h2><p class="muted" id="roomsSub"></p></div>
@@ -187,6 +199,7 @@
               <button data-sec="settings">Booking rules</button>
               <button data-sec="closures">Closures</button>
               <button data-sec="usage">Usage</button>
+              <button data-sec="vehicles">Vehicles</button>
             </nav>
           </div>
         </div>
@@ -410,6 +423,31 @@
           </div>
         </div>
 
+        <!-- Vehicles -->
+        <div class="admin-sec" id="sec-vehicles" hidden>
+          <h3 class="sec-title">Fleet</h3>
+          <form class="filters veh-add" id="vehAddForm">
+            <label>Name<input id="vaName" maxlength="40" placeholder="Van 1" required></label>
+            <label>Plate<input id="vaPlate" maxlength="20" placeholder="G12-3456"></label>
+            <label>Type<input id="vaKind" maxlength="40" placeholder="Minivan"></label>
+            <label>Seats<input id="vaSeats" type="number" min="0" max="99" placeholder="7"></label>
+            <label>Odometer<input id="vaOdo" type="number" min="0" placeholder="41250"></label>
+            <button class="primary-btn" type="submit">Add vehicle</button>
+          </form>
+          <p class="muted-sm">Print a <b>QR code</b> for each vehicle and keep it on the dashboard or the key ring. Drivers scan it with their phone camera to pick up, return or book that vehicle. <button type="button" class="link-btn" id="vqrAll">Print QR codes for all vehicles</button></p>
+          <div class="table-wrap"><table class="tbl" id="vehTbl"></table></div>
+          <h3 class="sec-title">Trip log</h3>
+          <form class="filters" id="vtripForm">
+            <label>Month<input type="month" id="vtMonth"></label>
+            <label>From<input type="date" id="vtFrom"></label>
+            <label>To<input type="date" id="vtTo"></label>
+            <button class="ghost-btn" type="submit">Show</button>
+<button class="ghost-btn" type="button" id="vtReport">Print monthly report</button>
+                        <button class="ghost-btn" type="button" id="vtCsv">Export CSV</button>
+          </form>
+          <div class="table-wrap"><table class="tbl" id="vtripTbl"></table></div>
+        </div>
+
         <!-- Usage -->
         <div class="admin-sec" id="sec-usage" hidden>
           <form class="filters" id="usageForm">
@@ -570,6 +608,15 @@
   </div>
 
   <!-- Info (e.g. temporary password) -->
+  <div class="modal-back" id="vModal" hidden>
+    <form class="modal veh-modal" role="dialog" aria-modal="true" aria-labelledby="vmTitle" id="vmForm" novalidate>
+      <button class="modal-x" id="vmClose" type="button" aria-label="Close">&times;</button>
+      <h3 id="vmTitle"></h3>
+      <div id="vmBody" class="veh-form"></div>
+      <p class="form-msg err" id="vmMsg" hidden></p>
+      <div class="modal-actions" id="vmActions"></div>
+    </form>
+  </div>
   <div class="modal-back" id="infoModal" hidden>
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="infoTitle">
       <button class="modal-x" id="infoClose" type="button" aria-label="Close">&times;</button>
@@ -578,6 +625,7 @@
       <div class="modal-actions"><button class="ghost-btn" id="infoCancel" type="button" hidden>Cancel</button><button class="primary-btn" id="infoOk" type="button">Done</button></div>
     </div>
   </div>
+  <script src="qrcode.js"></script>
   <script src="select.js"></script>
   <script src="app.js"></script>
 </body>
