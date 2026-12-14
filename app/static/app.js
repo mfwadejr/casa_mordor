@@ -487,6 +487,7 @@
     const via = org && (seat.also_orgs || []).map((x) => state.orgById[x]).find((o) => o && mineIds.has(o.id));
     if (via) return out("open", you ? "You can book this cube too" : `${name} can book this cube too`, `It belongs to ${org.label}; ${via.label} can book it as well.`);
     // nothing set on Admin › Spaces: not set up yet, so administrators only
+    if (!org && (seat.unit === "*" || (!seat.unit && seat.type === "room"))) return out("open", you ? "You can book this space" : `${name} can book this space`, "It's open to everyone.");
     if (!org && !seat.unit) {
       const adminish = (x) => x && (x.is_admin || x.books_for_all || x.can_book_any);
       if (adminish(p) || (!you && adminish(booker))) return out("open", you ? "You can book this space" : `You can book this for ${name}`, "It isn't set up yet, so only administrators can book it.");
@@ -1851,6 +1852,9 @@
 
   // the bureau / directorate / office a space sits in: its own, else its division's
   const unitOf = (s) => s?.unit || state.orgById[s?.org_id]?.office || "";
+  // open to everyone: set to Everyone, or a conference room nobody owns; not set up: anything else with nothing set
+  const isEveryone = (s) => unitOf(s) === "*" || (!unitOf(s) && s?.type === "room");
+  const isNotSetUp = (s) => !unitOf(s) && s?.type !== "room";
   // every bureau, directorate and office in the list, as paths: DT, DT/EI, DT/EI/NT
   function unitPaths() {
     const out = new Set();
@@ -1858,7 +1862,7 @@
     return [...out].sort();
   }
   const unitLevel = (u) => ["Bureau", "Directorate", "Office"][Math.min(2, u.split("/").length - 1)];
-  const unitOptions = (cur) => `<option value="">— Not set up (admins only) —</option><option value="*" ${cur === "*" ? "selected" : ""}>Everyone (anyone can book)</option>` + unitPaths().map((u) =>
+  const unitOptions = (cur, room) => `<option value="">${room ? "— Not set (open to everyone) —" : "— Not set up (admins only) —"}</option><option value="*" ${cur === "*" ? "selected" : ""}>Everyone (anyone can book)</option>` + unitPaths().map((u) =>
     `<option value="${esc(u)}" ${u === cur ? "selected" : ""}>${esc(u)}${u.split("/").length < 3 ? ` (whole ${unitLevel(u).toLowerCase()})` : ""}</option>`).join("");
   function fillBulkUnit(changed) {
     const parts = (state.offices || []).map((p) => p.split("/"));
@@ -1872,7 +1876,7 @@
   }
   function renderSpTree() {
     const all = allSpaceIds(), count = (u) => all.filter((id) => inUnit(u, unitOf(state.seats[id]))).length;
-    const none = all.filter((id) => !unitOf(state.seats[id])).length, every = all.filter((id) => unitOf(state.seats[id]) === "*").length, cur = state.spNode || "";
+    const none = all.filter((id) => isNotSetUp(state.seats[id])).length, every = all.filter((id) => isEveryone(state.seats[id])).length, cur = state.spNode || "";
     const node = (u) => { const d = u.split("/").length - 1;
       return `<button type="button" class="spt-node lvl${d}${cur === u ? " on" : ""}" data-node="${esc(u)}" title="${unitLevel(u)} ${esc(u)}"><span>${esc(u.split("/").pop())}<small>${unitLevel(u)}</small></span><b>${count(u)}</b></button>`; };
     $("spTree").innerHTML = `<div class="spt-h">Spaces by office</div>
@@ -1888,7 +1892,7 @@
     // a level picked on the left: all of its spaces, on every floor; otherwise this floor's
     const node = state.spNode || "";
     const ids = !node ? seatsIn(null, sw.floor())
-      : allSpaceIds().filter((id) => node === "__none" ? !unitOf(state.seats[id]) : node === "*" ? unitOf(state.seats[id]) === "*" : inUnit(node, unitOf(state.seats[id])));
+      : allSpaceIds().filter((id) => node === "__none" ? isNotSetUp(state.seats[id]) : node === "*" ? isEveryone(state.seats[id]) : inUnit(node, unitOf(state.seats[id])));
     const fl = floorById(sw.floor());
     $("spCount").textContent = node ? `${ids.length} space${ids.length === 1 ? "" : "s"} · ${node === "__none" ? "not set up (admins only)" : node === "*" ? "open to everyone" : node} · all floors`
       : fl ? `${ids.length} space${ids.length === 1 ? "" : "s"} on ${fl.name}` : "";
@@ -1905,7 +1909,7 @@
       return `<tr data-id="${id}" class="${state.sel.has(id) ? "hl" : ""}">
         <td class="chk"><input type="checkbox" data-pick ${state.sel.has(id) ? "checked" : ""} aria-label="Select ${dn(id)}"></td>
         <td class="sid">${org ? `<i class="org-dot${isDivOrg(org) ? " sq" : ""}" style="background:${org.color}"></i>` : ""}${dn(id)}<small>${typeLabel(id)}${state.spNode && f ? ` · ${esc(floorLabel(f))}` : ""}</small></td>
-        <td><select data-f="unit">${unitOptions(unitOf(s))}</select>${org ? `<small class="unit-div" title="Set in Admin › Organization">${esc(org.label)}</small>` : ""}</td>
+        <td><select data-f="unit">${unitOptions(unitOf(s), s.type === "room")}</select>${org ? `<small class="unit-div" title="Set in Admin › Organization">${esc(org.label)}</small>` : ""}</td>
         <td><select class="st-sel ${s.status}" data-f="status">
           <option value="shared" ${s.status === "shared" ? "selected" : ""}>Shared (bookable)</option>
           <option value="assigned" ${s.status === "assigned" ? "selected" : ""}>Assigned</option>
@@ -2042,7 +2046,7 @@
       });
     }
     const node = state.spNode || "";
-    const inNode = (seat) => node === "__none" ? !unitOf(seat) : node === "*" ? unitOf(seat) === "*" : inUnit(node, unitOf(seat));
+    const inNode = (seat) => node === "__none" ? isNotSetUp(seat) : node === "*" ? isEveryone(seat) : inUnit(node, unitOf(seat));
     for (const s of planSpacesFor(mf)) {
       if (!s.id) continue;
       const g = svg.querySelector(`.seat[data-id="${s.id}"]`), seat = state.seats[s.id]; if (!g || !seat) continue;

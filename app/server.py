@@ -1037,7 +1037,8 @@ def validate_booking(conn, p, user, by_admin=False, total_minutes=None, continua
     d = parse_day(p.get("date", ""))
     unit = (seat["unit"] if "unit" in seat.keys() else "") or ""
     # a space with no division, office or "Everyone" hasn't been set up yet: only administrators can book it
-    if not seat["org_id"] and not unit and not elevated:
+    # (conference rooms are the exception: one nobody owns is open to everyone)
+    if not seat["org_id"] and not unit and seat["type"] != "room" and not elevated:
         raise ApiError(400, f"{dn(seat_id)} isn't set up for booking yet. An administrator needs to give it to a "
                             f"division or office, or open it to everyone.")
     if seat["org_id"]:
