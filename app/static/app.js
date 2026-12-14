@@ -2259,9 +2259,12 @@
         <div class="od-actions"><button class="sm-btn" data-oundo hidden>Undo</button><button class="sm-btn save" data-osave disabled>Save</button><button class="sm-btn danger" data-odel>Delete</button></div>
       </div>
       <div class="od-fields">
-        <label>${team ? "Team name" : "Division"}<input data-of="${team ? "tag" : "org"}" value="${esc(team ? o.tag : o.org)}" maxlength="30"></label>
-        ${team ? `<label>Bureau / Directorate / Office<span class="od-static">${esc(o.office || "—")} <small>(from ${esc(o.org)})</small></span></label>`
-               : `<label>Bureau / Directorate / Office<select data-of="office">${officeOptions(o.office)}</select></label>`}
+        <div class="od-field"><span class="od-lbl">Bureau / Directorate / Office</span>
+          ${team ? `<span class="od-static">${esc(o.office || "—")}</span>`
+                 : `<span class="od-static" data-ofc-show>${esc(o.office || "—")} <button type="button" class="link-btn" data-omove title="Move ${esc(o.org)} to a different office">Move…</button></span>
+`}</div>
+        ${team ? `<div class="od-field"><span class="od-lbl">Division</span><span class="od-static">${esc(o.org)}</span></div>` : ""}
+        <label>${team ? "Team" : "Division"}<input data-of="${team ? "tag" : "org"}" value="${esc(team ? o.tag : o.org)}" maxlength="30"></label>
       </div>
       <div class="od-sec">
         <div class="od-sec-h"><b>${team ? `${esc(o.tag)}'s spaces` : `All ${esc(o.org)} spaces`}</b><span class="muted-sm">${mine.length}${!team && teams.length ? ` · ${mine.filter((id) => state.seats[id].org_id !== o.id).length} with a team` : ""}</span><button class="sm-btn" data-ospaces type="button">Choose spaces</button></div>
@@ -2277,8 +2280,13 @@
     const val = (k) => box.querySelector(`[data-of="${k}"]`)?.value;
     box.querySelectorAll("[data-of]").forEach((i) => ["input", "change"].forEach((ev) => i.addEventListener(ev, () => { btn.disabled = false; undo.hidden = false; })));
     undo.addEventListener("click", renderOrgDetail);
+    box.querySelector("[data-omove]")?.addEventListener("click", () => {   // the office only changes when someone means to move the division
+      const show = box.querySelector("[data-ofc-show]"), sel = document.createElement("select");
+      sel.dataset.of = "office"; sel.innerHTML = officeOptions(o.office); show.replaceWith(sel); sel.focus();
+      sel.addEventListener("change", () => { btn.disabled = false; undo.hidden = false; });
+    });
     btn.addEventListener("click", async () => {
-      const body = team ? { office: o.office, org: o.org, tag: val("tag"), color: val("color") } : { office: val("office"), org: val("org"), tag: "", color: val("color") };
+      const body = team ? { office: o.office, org: o.org, tag: val("tag"), color: val("color") } : { office: val("office") ?? o.office, org: val("org"), tag: "", color: val("color") };
       try { await api(`/api/admin/orgs/${o.id}`, { method: "PUT", body: JSON.stringify(body) }); toast("Saved"); await reloadConfig(); renderOrgs(); refresh(); }
       catch (e) { toast(e.message, false); }
     });
