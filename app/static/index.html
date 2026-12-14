@@ -432,15 +432,19 @@
           <label class="switch veh-qr-switch"><input type="checkbox" id="vqrOn"><span class="track" aria-hidden="true"></span>QR codes for vehicles <small class="muted">(off: no stickers, and scanned links just open the normal page)</small></label>
           <p class="muted-sm" id="vqrNote" hidden>Print a <b>QR code</b> for each vehicle and keep it on the dashboard or the key ring. Drivers scan it with their phone camera to start or end a trip, or book that vehicle. <button type="button" class="link-btn" id="vqrAll">Print QR codes for all vehicles</button></p>
           <div class="table-wrap"><table class="tbl" id="vehTbl"></table></div>
-          <h3 class="sec-title">Trip log</h3>
+          <h3 class="sec-title">Reports and trip log</h3>
           <form class="filters" id="vtripForm">
             <label>Month<input type="month" id="vtMonth"></label>
             <label>From<input type="date" id="vtFrom"></label>
             <label>To<input type="date" id="vtTo"></label>
             <button class="ghost-btn" type="submit">Show</button>
-<button class="ghost-btn" type="button" id="vtReport">Print monthly report</button>
+<button class="primary-btn" type="button" id="vtXlsx">Fuel and mileage report (Excel)</button>
+            <button class="ghost-btn" type="button" id="vtReport">Print summary</button>
                         <button class="ghost-btn" type="button" id="vtCsv">Export CSV</button>
           </form>
+          <h3 class="sec-title">Fuel and expenses <button type="button" class="sm-btn" id="vexpAdd">Log fuel or expense</button></h3>
+          <p class="muted-sm">From <b>End trip</b>, or logged here for purchases outside a trip (the custodian filling up, a car wash). These feed the fuel and mileage report.</p>
+          <div class="table-wrap"><table class="tbl" id="vexpTbl"></table></div>
           <h3 class="sec-title">Saved Daily Vehicle Use Records (OF 108)</h3>
           <p class="muted-sm">GSA's form, filled in and saved each time a trip ends: one per driver, vehicle and day. Signatures are left for drivers and passengers to sign.</p>
           <div class="table-wrap"><table class="tbl" id="vrecTbl"></table></div>

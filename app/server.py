@@ -309,7 +309,7 @@ def vehicle_tables(conn):
     conn.execute("CREATE INDEX IF NOT EXISTS vtrips_day ON vtrips(day, vehicle_id)")
     # details the other vehicle forms ask for (DS-1892, the monthly fuel and mileage report)
     have = {r[1] for r in conn.execute("PRAGMA table_info(vehicles)")}
-    for col in ("unit_no", "state", "state_plate", "year", "make", "model", "office", "fuel_type"):
+    for col in ("unit_no", "state", "state_plate", "year", "make", "model", "office", "fuel_type", "custodian", "custodian_phone"):
         if col not in have:
             conn.execute(f"ALTER TABLE vehicles ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
     have = {r[1] for r in conn.execute("PRAGMA table_info(vtrips)")}
@@ -317,6 +317,12 @@ def vehicle_tables(conn):
                       ("h2w_official", "TEXT NOT NULL DEFAULT ''"), ("h2w_title", "TEXT NOT NULL DEFAULT ''")):
         if col not in have:
             conn.execute(f"ALTER TABLE vtrips ADD COLUMN {col} {decl}")
+    # fuel and other purchases (the monthly fuel and mileage report), from End trip or logged by an admin
+    conn.execute("CREATE TABLE IF NOT EXISTS vexpenses (id TEXT PRIMARY KEY, vehicle_id TEXT NOT NULL, day TEXT NOT NULL, "
+                 "kind TEXT NOT NULL, quantity REAL, unit TEXT NOT NULL DEFAULT '', price REAL, cost REAL, "
+                 "fuel_type TEXT NOT NULL DEFAULT '', odometer INTEGER, location TEXT NOT NULL DEFAULT '', "
+                 "note TEXT NOT NULL DEFAULT '', trip_id TEXT NOT NULL DEFAULT '', recorded_by TEXT NOT NULL DEFAULT '', created TEXT NOT NULL)")
+    conn.execute("CREATE INDEX IF NOT EXISTS vexpenses_day ON vexpenses(day, vehicle_id)")
     if "title" not in {r[1] for r in conn.execute("PRAGMA table_info(users)")}:   # job title, for "Operator/Title"
         conn.execute("ALTER TABLE users ADD COLUMN title TEXT NOT NULL DEFAULT ''")
     # saved Daily Vehicle Use Records (OF 108): one per driver, vehicle and day (a second part past 16 trips)
@@ -374,7 +380,7 @@ def vehicle_public(r):
     return {"id": r["id"], "name": r["name"], "plate": r["plate"], "kind": r["kind"], "seats": r["seats"],
             "odometer": r["odometer"], "status": r["status"], "note": r["note"], "sort": r["sort"],
             "vin": r["vin"], "inventory": r["inventory"], "units": r["units"],
-            **{k: r[k] for k in ("unit_no", "state", "state_plate", "year", "make", "model", "office", "fuel_type") if k in r.keys()}}
+            **{k: r[k] for k in ("unit_no", "state", "state_plate", "year", "make", "model", "office", "fuel_type", "custodian", "custodian_phone") if k in r.keys()}}
 
 
 def trip_public(r, viewer, vehicle_name=""):
@@ -460,6 +466,40 @@ def save_records(conn, vehicle_id, day, user_id):
         except FileNotFoundError:
             pass
     conn.execute("DELETE FROM vrecords WHERE vehicle_id=? AND day=? AND user_id=? AND part>?", (vehicle_id, day, user_id, len(parts)))
+
+
+EXPENSE_KINDS = {"fuel": "Fuel", "oil": "Oil", "wash": "Car wash", "tolls": "Tolls", "parking": "Parking", "other": "Other"}
+
+
+def _amount(p, k, cap):
+    v = str(p.get(k, "") or "").replace("$", "").replace(",", "").strip()
+    if not v:
+        return None
+    try:
+        x = float(v)
+    except ValueError:
+        raise ApiError(400, "Amounts, prices and costs must be numbers.")
+    if not 0 <= x <= cap:
+        raise ApiError(400, "One of the amounts doesn't look right.")
+    return round(x, 3)
+
+
+def add_expense(conn, vehicle, day, kind, recorded_by, quantity=None, unit="", price=None, cost=None, odometer=None,
+                location="", note="", trip_id=""):
+    """One purchase. Cost = quantity x price when only those are given; price = cost / quantity the other way round."""
+    if kind not in EXPENSE_KINDS:
+        raise ApiError(400, "Choose fuel, oil, car wash, tolls, parking or other.")
+    if cost is None and quantity and price is not None:
+        cost = round(quantity * price, 2)
+    if price is None and quantity and cost is not None:
+        price = round(cost / quantity, 3)
+    if cost is None and quantity is None:
+        return
+    conn.execute("INSERT INTO vexpenses (id, vehicle_id, day, kind, quantity, unit, price, cost, fuel_type, odometer, location, note, "
+                 "trip_id, recorded_by, created) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                 (secrets.token_hex(8), vehicle["id"], day, kind, quantity, unit, price, cost,
+                  (vehicle["fuel_type"] if "fuel_type" in vehicle.keys() else "") if kind == "fuel" else "",
+                  odometer, location[:120], note[:200], trip_id, recorded_by, now_local().isoformat(timespec="seconds")))
 
 
 def rooms_open_to_everyone(conn):
@@ -708,7 +748,10 @@ def get_settings(conn, location_id=None):
     """All-buildings settings; with a location, that building's overrides applied on top."""
     s = dict(DEFAULT_SETTINGS)
     for r in conn.execute("SELECT key, value FROM settings"):
-        s[r["key"]] = json.loads(r["value"])
+        try:
+            s[r["key"]] = json.loads(r["value"])
+        except (TypeError, ValueError):   # a value that isn't JSON is kept as plain text rather than stopping the app
+            s[r["key"]] = r["value"]
     if location_id:
         s.update(location_overrides(conn, location_id))
     return s
@@ -1371,6 +1414,8 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.vehicles_day(q, self.require_user())
             if method == "GET" and path == "/api/vehicles/mine":
                 return self.vehicle_trips_mine(self.require_user())
+            if method == "POST" and path == "/api/vehicles/expenses":
+                return self.admin_add_expense(self.read_json(), self.require_user())
             if method == "GET" and path == "/api/vehicles/record.pdf":
                 return self.vehicle_record_pdf(q, self.require_user())
             if method == "GET" and path == "/api/vehicles/record":
@@ -1471,6 +1516,17 @@ class Handler(SimpleHTTPRequestHandler):
                     return self.admin_delete_vehicle(m.group(1))
                 if method == "GET" and path == "/api/admin/vehicles/trips":
                     return self.admin_vehicle_trips(q)
+                if method == "GET" and path == "/api/admin/vehicles/expenses":
+                    return self.admin_vehicle_expenses(q)
+                if method == "POST" and path == "/api/admin/vehicles/expenses":
+                    return self.admin_add_expense(self.read_json(), self.admin)
+                m = re.fullmatch(r"/api/admin/vehicles/expenses/([0-9a-f]{16})", path)
+                if m and method == "DELETE":
+                    with _db_lock, db() as conn:
+                        conn.execute("DELETE FROM vexpenses WHERE id=?", (m.group(1),))
+                    return self.send_json(200, {"ok": True})
+                if method == "GET" and path == "/api/admin/vehicles/fuel-report.xlsx":
+                    return self.admin_fuel_report(q)
                 if method == "GET" and path == "/api/admin/vehicles/records":
                     return self.admin_vehicle_records(q)
                 if method == "POST" and path == "/api/admin/vehicles/trips/delete":
@@ -2573,6 +2629,61 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
 
+    def admin_vehicle_expenses(self, q):
+        end = parse_day(q.get("to") or today_local().isoformat(), "to date")
+        start = parse_day(q.get("from") or (end - timedelta(days=29)).isoformat(), "from date")
+        with db() as conn:
+            names = {v["id"]: v["name"] for v in conn.execute("SELECT id, name FROM vehicles")}
+            rows = conn.execute("SELECT * FROM vexpenses WHERE day BETWEEN ? AND ? ORDER BY day DESC, created DESC",
+                                (start.isoformat(), end.isoformat())).fetchall()
+        self.send_json(200, {"expenses": [{**dict(r), "vehicle": names.get(r["vehicle_id"], "(deleted)"), "kind_label": EXPENSE_KINDS.get(r["kind"], r["kind"])} for r in rows]})
+
+    def admin_add_expense(self, p, user):
+        """Admins log anything; anyone else, for a vehicle they have a booking with on that day (not in the future)."""
+        d = parse_day(p.get("date", ""))
+        if d > today_local():
+            raise ApiError(400, "Log purchases on or after the day they were made.")
+        kind = str(p.get("kind", ""))
+        qty = _amount(p, "quantity", 500) if kind in ("fuel", "oil") else None
+        unit = p.get("unit") if p.get("unit") in ("gal", "ltr", "qt") else ("gal" if kind == "fuel" else "qt" if kind == "oil" else "")
+        price, cost = _amount(p, "price", 50), _amount(p, "cost", 5000)
+        if kind in ("fuel", "oil") and qty is None:
+            raise ApiError(400, "Enter how much was added.")
+        if cost is None and (price is None or qty is None):
+            raise ApiError(400, "Enter the cost (or the price per gallon).")
+        odo = None
+        if str(p.get("odometer", "")).strip():
+            try:
+                odo = int(str(p["odometer"]).replace(",", ""))
+            except ValueError:
+                raise ApiError(400, "The odometer reading must be a whole number.")
+        with _db_lock, db() as conn:
+            v = conn.execute("SELECT * FROM vehicles WHERE id=?", (str(p.get("vehicle_id", "")),)).fetchone()
+            if not v:
+                raise ApiError(400, "Pick a vehicle.")
+            if not (user["is_admin"] or books_for_all(user)) and not conn.execute(
+                    "SELECT 1 FROM vtrips WHERE vehicle_id=? AND day=? AND (user_id=? OR booked_by=?)",
+                    (v["id"], d.isoformat(), user["id"], user["username"])).fetchone():
+                raise ApiError(403, f"You can log fuel and expenses for {v['name']} on days you have it booked.")
+            add_expense(conn, v, d.isoformat(), kind, (user["first_name"] + " " + user["last_name"]).strip(),
+                        qty, unit, price, cost, odo, str(p.get("location", "")).strip(), str(p.get("note", "")).strip())
+            if odo:
+                conn.execute("UPDATE vehicles SET odometer=MAX(odometer, ?) WHERE id=?", (odo, v["id"]))
+        self.send_json(201, {"ok": True})
+
+    def admin_fuel_report(self, q):
+        end = parse_day(q.get("to") or today_local().isoformat(), "to date")
+        start = parse_day(q.get("from") or (end - timedelta(days=29)).isoformat(), "from date")
+        try:
+            import fuelreport
+            body = fuelreport.build(DB_PATH, start, end)
+        except ImportError:
+            raise ApiError(503, "The Excel writer isn't installed on this server. Update to the latest image.")
+        self.send_response(200); self._responded = True
+        self.send_header("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+        self.send_header("Content-Disposition", f'attachment; filename="Fuel and Mileage Report {start:%m-%d-%Y} to {end:%m-%d-%Y}.xlsx"')
+        self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+
     def admin_vehicle_records(self, q):
         end = parse_day(q.get("to") or today_local().isoformat(), "to date")
         start = parse_day(q.get("from") or (end - timedelta(days=29)).isoformat(), "from date")
@@ -2759,6 +2870,16 @@ class Handler(SimpleHTTPRequestHandler):
                              (n, fuel, notes, attention, stamp, defects, fa, fu, fc, oa, ou, oc, tid))
                 if v:
                     conn.execute("UPDATE vehicles SET odometer=MAX(odometer, ?) WHERE id=?", (n, v["id"]))
+                    who = (user["first_name"] + " " + user["last_name"]).strip()
+                    loc = str(p.get("fuel_location", "")).strip()
+                    if fa is not None:
+                        add_expense(conn, v, t["day"], "fuel", who, fa, fu, _amount(p, "fuel_price", 50), fc, n, loc, trip_id=tid)
+                    if oa is not None:
+                        add_expense(conn, v, t["day"], "oil", who, oa, ou, None, oc, n, loc, trip_id=tid)
+                    ok_kind = p.get("other_kind")
+                    if ok_kind in ("wash", "tolls", "parking", "other") and _amount(p, "other_cost", 5000) is not None:
+                        add_expense(conn, v, t["day"], ok_kind, who, cost=_amount(p, "other_cost", 5000), odometer=n,
+                                    location=str(p.get("other_location", "") or loc).strip(), note=str(p.get("other_note", "")).strip(), trip_id=tid)
                     save_records(conn, t["vehicle_id"], t["day"], t["user_id"])   # the completed record is saved as each trip ends
                     if attention:   # a reported problem takes it off the road until an admin clears it
                         conn.execute("UPDATE vehicles SET status='maintenance', note=? WHERE id=?", (f"Reported by {t['name']}: {defects or notes}"[:200], v["id"]))
@@ -2777,7 +2898,8 @@ class Handler(SimpleHTTPRequestHandler):
         except ValueError:
             raise ApiError(400, "Seats and odometer must be numbers.")
         extra = {k: str(p.get(k, "")).strip()[:lim] for k, lim in (("unit_no", 30), ("state", 2), ("state_plate", 20), ("year", 4),
-                                                                   ("make", 30), ("model", 30), ("office", 80), ("fuel_type", 20))}
+                                                                   ("make", 30), ("model", 30), ("office", 80), ("fuel_type", 20),
+                                                                   ("custodian", 80), ("custodian_phone", 30))}
         extra["state"] = extra["state"].upper()
         if extra["year"] and not re.fullmatch(r"(19|20)\d\d", extra["year"]):
             raise ApiError(400, "Year should be four digits, e.g. 2022.")
@@ -2788,20 +2910,20 @@ class Handler(SimpleHTTPRequestHandler):
             raise ApiError(400, "Odometer units are mi or km.")
         vals = (name, str(p.get("plate", "")).strip()[:20], str(p.get("kind", "")).strip()[:40], seats, odo, status,
                 str(p.get("note", "")).strip()[:200], str(p.get("vin", "")).strip().upper()[:17], str(p.get("inventory", "")).strip()[:30], units,
-                *[extra[k] for k in ("unit_no", "state", "state_plate", "year", "make", "model", "office", "fuel_type")])
+                *[extra[k] for k in ("unit_no", "state", "state_plate", "year", "make", "model", "office", "fuel_type", "custodian", "custodian_phone")])
         with _db_lock, db() as conn:
             if conn.execute("SELECT 1 FROM vehicles WHERE name=? COLLATE NOCASE AND id<>?", (name, vid or "")).fetchone():
                 raise ApiError(400, f"There is already a vehicle called {name}.")
             if vid:
                 if not conn.execute("UPDATE vehicles SET name=?, plate=?, kind=?, seats=?, odometer=?, status=?, note=?, vin=?, inventory=?, units=?, "
-                                    "unit_no=?, state=?, state_plate=?, year=?, make=?, model=?, office=?, fuel_type=? WHERE id=?",
+                                    "unit_no=?, state=?, state_plate=?, year=?, make=?, model=?, office=?, fuel_type=?, custodian=?, custodian_phone=? WHERE id=?",
                                     (*vals, vid)).rowcount:
                     raise ApiError(404, "That vehicle no longer exists.")
             else:
                 vid = secrets.token_hex(6)
                 sort = conn.execute("SELECT COALESCE(MAX(sort),0)+1 FROM vehicles").fetchone()[0]
                 conn.execute("INSERT INTO vehicles (name, plate, kind, seats, odometer, status, note, vin, inventory, units, unit_no, state, "
-                             "state_plate, year, make, model, office, fuel_type, id, sort) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                             "state_plate, year, make, model, office, fuel_type, custodian, custodian_phone, id, sort) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                              (*vals, vid, sort))
             v = conn.execute("SELECT * FROM vehicles WHERE id=?", (vid,)).fetchone()
         self.send_json(200, {"vehicle": vehicle_public(v)})
@@ -2822,6 +2944,7 @@ class Handler(SimpleHTTPRequestHandler):
         with _db_lock, db() as conn:
             touched = conn.execute(f"SELECT DISTINCT vehicle_id, day, user_id FROM vtrips WHERE id IN ({','.join('?' * len(ids))})", ids).fetchall()
             n = conn.execute(f"DELETE FROM vtrips WHERE id IN ({','.join('?' * len(ids))})", ids).rowcount
+            conn.execute(f"DELETE FROM vexpenses WHERE trip_id IN ({','.join('?' * len(ids))})", ids)
             for r in touched:   # the saved records follow: rebuilt without the deleted trips, or removed
                 save_records(conn, r["vehicle_id"], r["day"], r["user_id"])
         self.send_json(200, {"deleted": n})

@@ -1152,3 +1152,8 @@ body.in-veh #whereGroup { display: none !important; }
 .ok-txt { color: #1d7a4a; font-weight: 600; }
 #h2wFields[hidden] { display: none; }
 @media (max-width: 640px) { .vf-3 { grid-template-columns: 1fr; } }
+.svc-more { margin-top: -2px; }
+.svc-more[hidden] { display: none; }
+#xQty[hidden] { display: none; }
+.veh-cust { align-items: flex-end; margin: 4px 0 8px; }
+.sec-title .sm-btn { margin-left: 10px; vertical-align: middle; font-size: 12.5px; }

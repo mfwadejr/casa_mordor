@@ -3080,6 +3080,7 @@
           <small>${esc(t.departure || "")} → ${esc(t.destination)}${t.mine ? "" : ` · for ${esc(t.name)}`}</small></div>
         <div class="vm-act">${t.picked_up ? `<span class="vm-state">On a trip since ${fmt12(t.dep_time)}</span><button class="primary-btn sm" data-vret="${t.id}" title="Records arrival time, odometer, fuel and any defects">End trip</button>`
           : `${t.date === state.cfg.today ? `<button class="primary-btn sm" data-vpick="${t.id}" title="Records departure time, odometer and the daily check">Start trip</button>` : ""}<button class="ghost-btn sm" data-vcancel="${t.id}">Cancel</button>`}
+          ${t.date === state.cfg.today ? `<button class="ghost-btn sm" data-vexp="${t.id}" title="Fuel, a car wash, tolls or parking for this vehicle today">Log fuel or expense</button>` : ""}
           <button class="ghost-btn sm" data-vview="${t.id}">Details</button></div>
       </div>`).join("") : "";
     const cal = $("vehCal"); cal.hidden = !veh.list.length;
@@ -3251,17 +3252,23 @@
       <label>Fuel level<select name="fuel"><option value="">Choose…</option>${["Full", "3/4", "1/2", "1/4", "Empty"].map((x) => `<option>${x}</option>`).join("")}</select></label>
       <label><span>Defects noted while driving, or emergency road repairs <span class="opt">(optional)</span></span><textarea name="defects" rows="2" maxlength="500"></textarea></label>
       <div class="svc"><b>Service on this trip</b> <span class="opt">(optional)</span>
-        <div class="svc-row"><span>Fuel added</span><input name="fuel_added" inputmode="decimal" placeholder="Amount"><select name="fuel_unit"><option value="gal">gal</option><option value="ltr">ltr</option></select><input name="fuel_cost" inputmode="decimal" placeholder="Cost $"></div>
+        <div class="svc-row"><span>Fuel added</span><input name="fuel_added" inputmode="decimal" placeholder="Amount"><select name="fuel_unit"><option value="gal">gal</option><option value="ltr">ltr</option></select><input name="fuel_cost" inputmode="decimal" placeholder="Total $"></div>
+        <div class="svc-row svc-more" id="fuelMore" hidden><span></span><input name="fuel_price" inputmode="decimal" placeholder="Price per gal $"><input name="fuel_location" maxlength="120" placeholder="Station and address" style="grid-column: span 2"></div>
+        <div class="svc-row"><span>Other expense</span><select name="other_kind"><option value="">None</option><option value="wash">Car wash</option><option value="tolls">Tolls</option><option value="parking">Parking</option><option value="other">Other</option></select><input name="other_cost" inputmode="decimal" placeholder="Cost $"><input name="other_note" maxlength="200" placeholder="Where / note"></div>
         <div class="svc-row"><span>Oil added</span><input name="oil_added" inputmode="decimal" placeholder="Amount"><select name="oil_unit"><option value="qt">qt</option><option value="gal">gal</option><option value="ltr">ltr</option></select><input name="oil_cost" inputmode="decimal" placeholder="Cost $"></div></div>
       <label><span>Other notes <span class="opt">(optional)</span></span><textarea name="notes" rows="2" maxlength="500" placeholder="Anything the next driver or the fleet manager should know"></textarea></label>
       <label class="check"><input type="checkbox" name="attention"> Report a problem: takes ${esc(t.vehicle)} out of service until an administrator checks it</label>`,
       [{ label: "Cancel" }, { label: "End trip", cls: "primary-btn", submit: true, act: async (f) => {
         await api(`/api/vehicles/trips/${id}/return`, { method: "POST", body: JSON.stringify({ miles_in: fv(f, "miles_in"), fuel: fv(f, "fuel"), notes: fv(f, "notes"), defects: fv(f, "defects"),
-          fuel_added: fv(f, "fuel_added"), fuel_unit: fv(f, "fuel_unit"), fuel_cost: fv(f, "fuel_cost"), oil_added: fv(f, "oil_added"), oil_unit: fv(f, "oil_unit"), oil_cost: fv(f, "oil_cost"),
+          fuel_added: fv(f, "fuel_added"), fuel_unit: fv(f, "fuel_unit"), fuel_cost: fv(f, "fuel_cost"), fuel_price: fv(f, "fuel_price"), fuel_location: fv(f, "fuel_location"),
+          other_kind: fv(f, "other_kind"), other_cost: fv(f, "other_cost"), other_note: fv(f, "other_note"), oil_added: fv(f, "oil_added"), oil_unit: fv(f, "oil_unit"), oil_cost: fv(f, "oil_cost"),
           attention: f.querySelector('[name="attention"]').checked }) });
         toast(`Trip ended. ${t.vehicle} is back. Thanks!`); await loadVehicles();
       } }]);
   }
+  document.addEventListener("input", (e) => {   // End trip: price and station appear once fuel is entered
+    if (e.target.name === "fuel_added" && $("fuelMore")) $("fuelMore").hidden = !e.target.value.trim();
+  });
   function wireVehicles() {
     $("vehNew").addEventListener("click", () => bookVehicle().catch((e) => toast(e.message, false)));
     $("vehCal").addEventListener("click", (e) => {
@@ -3276,11 +3283,23 @@
       if (b.dataset.vpick) pickupTrip(b.dataset.vpick);
       if (b.dataset.vret) returnTrip(b.dataset.vret);
       if (b.dataset.vview) viewTrip(b.dataset.vview);
+      if (b.dataset.vexp) logExpense(tripById(b.dataset.vexp));
       if (b.dataset.vcancel) cancelTrip(b.dataset.vcancel).catch((er) => toast(er.message, false));
     });
     $("vModal").addEventListener("keydown", (e) => { if (e.key === "Escape") $("vModal").hidden = true; });
     // admin
     $("vehAdd").addEventListener("click", () => editVehicle());
+    $("vexpAdd").addEventListener("click", () => logExpense());
+    $("vexpTbl").addEventListener("click", async (e) => {
+      const id = e.target.dataset?.xdel; if (!id || !(await confirmBox("Delete this entry?", "It's removed from the fuel and mileage report.", "Delete", "Keep"))) return;
+      try { await api(`/api/admin/vehicles/expenses/${id}`, { method: "DELETE" }); toast("Deleted"); loadVehExpenses(); } catch (er) { toast(er.message, false); }
+    });
+    $("vtXlsx").addEventListener("click", async () => {
+      const r = await fetch(`/api/admin/vehicles/fuel-report.xlsx?from=${$("vtFrom").value}&to=${$("vtTo").value}`, { headers: { "X-Session-Token": state.token } });
+      if (!r.ok) return toast((await r.json().catch(() => ({}))).error || "Couldn't build the report.", false);
+      const a = document.createElement("a"); a.href = URL.createObjectURL(await r.blob());
+      a.download = `Fuel and Mileage Report ${$("vtFrom").value} to ${$("vtTo").value}.xlsx`; document.body.appendChild(a); a.click(); a.remove();
+    });
     $("vtripForm").addEventListener("submit", (e) => { e.preventDefault(); loadVehTrips(); });
     $("vtMonth").addEventListener("change", () => { if ($("vtMonth").value) { setVehMonth($("vtMonth").value); loadVehTrips(); } });
     ["vtFrom", "vtTo"].forEach((id) => $(id).addEventListener("change", () => { $("vtMonth").value = ""; }));
@@ -3329,6 +3348,7 @@
       <div class="vf-2">${f("vin", "VIN", 'maxlength="17" style="text-transform:uppercase"')}${f("inventory", "Inventory number", 'maxlength="30"')}</div>
       <div class="vf-3">${f("year", "Year", 'maxlength="4" inputmode="numeric" placeholder="2022"')}${f("make", "Make", 'maxlength="30" placeholder="Ford"')}${f("model", "Model", 'maxlength="30" placeholder="Transit Connect"')}</div>
       <div class="vf-2">${f("office", "Office", 'maxlength="80" placeholder="DT/EI/NT"')}${f("fuel_type", "Fuel type", 'maxlength="20" placeholder="Gasoline"')}</div>
+      <div class="vf-2">${f("custodian", "Vehicle custodian", 'maxlength="80" placeholder="Name / title"')}${f("custodian_phone", "Custodian's phone", 'maxlength="30" placeholder="301-555-0100"')}</div>
       <div class="vf-sec">Status</div>
       <div class="vf-2"><label>Status<select name="status"><option value="active" ${v.status === "active" ? "selected" : ""}>In service</option><option value="maintenance" ${v.status !== "active" ? "selected" : ""}>Out of service</option></select></label>
       ${f("note", "Reason (when out of service)", 'maxlength="200"')}</div>`,
@@ -3342,13 +3362,14 @@
   async function loadVehAdmin() {
     const d = await api(`/api/vehicles?date=${state.cfg.today}`); veh.list = d.vehicles; veh.check = d.checklist;
     const t = $("vehTbl");
-    t.innerHTML = `<thead><tr><th>Vehicle</th><th>GSA plate</th><th>Bureau unit no.</th><th>Year, make, model</th><th>Office</th><th>Odometer</th><th>Status</th><th></th></tr></thead><tbody>${
+    t.innerHTML = `<thead><tr><th>Vehicle</th><th>GSA plate</th><th>Bureau unit no.</th><th>Year, make, model</th><th>Office</th><th>Custodian</th><th>Odometer</th><th>Status</th><th></th></tr></thead><tbody>${
       d.vehicles.map((v) => `<tr data-vid="${v.id}"><td><b>${esc(v.name)}</b><br><small class="muted">${esc([v.kind, v.seats ? `${v.seats} seats` : ""].filter(Boolean).join(" · "))}</small></td>
         <td>${esc(v.plate)}</td><td>${esc(v.unit_no || "")}</td><td>${esc([v.year, v.make, v.model].filter(Boolean).join(" "))}</td><td>${esc(v.office || "")}</td>
+        <td>${esc(v.custodian || "")}${v.custodian_phone ? `<br><small class="muted">${esc(v.custodian_phone)}</small>` : ""}</td>
         <td>${Number(v.odometer).toLocaleString()} ${v.units}</td>
         <td>${v.status === "active" ? `<span class="ok-txt">In service</span>` : `<span class="veh-oos">Out of service</span>${v.note ? `<br><small class="muted">${esc(v.note)}</small>` : ""}`}</td>
         <td class="nowrap"><button class="sm-btn" data-vedit>Edit</button> ${state.cfg.vehicle_qr ? `<button class="sm-btn" data-vqr title="Print a QR code sticker for this vehicle">QR code</button> ` : ""}<button class="sm-btn danger" data-vdel>Delete</button></td></tr>`).join("")
-      || `<tr><td colspan="8" class="muted">No vehicles yet. Click Add vehicle.</td></tr>`}</tbody>`;
+      || `<tr><td colspan="9" class="muted">No vehicles yet. Click Add vehicle.</td></tr>`}</tbody>`;
     $("vqrOn").checked = !!state.cfg.vehicle_qr; $("vqrNote").hidden = !state.cfg.vehicle_qr;
     t.onclick = async (e) => {
       const tr = e.target.closest("tr[data-vid]"); if (!tr) return;
@@ -3381,8 +3402,44 @@
           || `<tr><td colspan="6" class="muted">No saved records in these dates. A record is saved each time a trip ends.</td></tr>`}</tbody>`;
     } catch (e) { toast(e.message, false); }
   }
+  async function loadVehExpenses() {
+    try {
+      const d = await api(`/api/admin/vehicles/expenses?from=${$("vtFrom").value}&to=${$("vtTo").value}`), money = (v) => (v == null ? "" : `$${Number(v).toFixed(2)}`);
+      $("vexpTbl").innerHTML = `<thead><tr><th>Date</th><th>Vehicle</th><th>Type</th><th>Quantity</th><th>Price</th><th>Cost</th><th>Mileage</th><th>Location / note</th><th>Recorded by</th><th></th></tr></thead><tbody>${
+        d.expenses.map((x) => `<tr><td>${esc(fmtDate(x.day, { month: "short", day: "numeric" }))}</td><td>${esc(x.vehicle)}</td><td>${esc(x.kind_label)}</td>
+          <td>${x.quantity != null ? `${x.quantity} ${esc(x.unit)}` : ""}</td><td>${x.price != null ? `$${Number(x.price).toFixed(3)}` : ""}</td><td>${money(x.cost)}</td>
+          <td>${x.odometer != null ? Number(x.odometer).toLocaleString() : ""}</td><td>${esc([x.location, x.note].filter(Boolean).join(" · "))}</td><td>${esc(x.recorded_by)}${x.trip_id ? ` <small class="muted">(trip)</small>` : ""}</td>
+          <td><button type="button" class="sm-btn danger" data-xdel="${x.id}">Delete</button></td></tr>`).join("") || `<tr><td colspan="10" class="muted">No fuel or expenses in these dates.</td></tr>`}</tbody>`;
+    } catch (e) { toast(e.message, false); }
+  }
+  // admins pick any vehicle and day; a driver logs for the vehicle and day of their booking
+  function logExpense(trip) {
+    if (!veh.list.length) return toast("Add a vehicle first.", false);
+    const tv = trip && veh.list.find((v) => v.id === trip.vehicle_id);
+    vDialog(trip ? `Log fuel or expense · ${trip.vehicle}` : "Log fuel or expense", `
+      ${trip ? `<input type="hidden" name="vehicle_id" value="${trip.vehicle_id}"><input type="hidden" name="date" value="${trip.date}">
+        <p class="muted-sm vd-lead">${esc(tv?.name || trip.vehicle)} · ${esc(fmtDate(trip.date, { weekday: "long", month: "long", day: "numeric" }))}. For fuel bought during a trip, you can also enter it when you end the trip.</p>`
+      : `<div class="vf-2"><label>Vehicle<select name="vehicle_id">${veh.list.map((v) => `<option value="${v.id}">${esc(v.name)}${v.plate ? " · " + esc(v.plate) : ""}</option>`).join("")}</select></label>
+      <label>Date<input type="date" name="date" value="${state.cfg.today}" max="${state.cfg.today}"></label></div>`}
+      <div class="vf-2"><label>Type<select name="kind"><option value="fuel">Fuel</option><option value="wash">Car wash</option><option value="oil">Oil</option><option value="tolls">Tolls</option><option value="parking">Parking</option><option value="other">Other</option></select></label>
+      <label>Mileage at the time <span class="opt">(optional)</span><input name="odometer" inputmode="numeric"></label></div>
+      <div class="vf-3" id="xQty"><label>Amount<input name="quantity" inputmode="decimal"></label><label>Unit<select name="unit"><option value="gal">gal</option><option value="ltr">ltr</option></select></label><label>Price per unit $<input name="price" inputmode="decimal"></label></div>
+      <div class="vf-2"><label>Total cost $<input name="cost" inputmode="decimal" placeholder="Worked out from amount × price if blank"></label><label>Location<input name="location" maxlength="120" placeholder="Station and address"></label></div>
+      <label>Note <span class="opt">(optional)</span><input name="note" maxlength="200"></label>`,
+      [{ label: "Cancel" }, { label: "Save", cls: "primary-btn", submit: true, act: async (f) => {
+        const body = Object.fromEntries([...f.querySelectorAll("[name]")].map((i) => [i.name, i.value]));
+        await api(trip ? "/api/vehicles/expenses" : "/api/admin/vehicles/expenses", { method: "POST", body: JSON.stringify(body) }); toast("Saved");
+        if (!trip) loadVehExpenses();
+      } }]);
+    const kindSel = $("vmForm").querySelector('[name="kind"]'), unitSel = $("vmForm").querySelector('[name="unit"]');
+    kindSel.onchange = () => {
+      const k = kindSel.value; $("xQty").hidden = !(k === "fuel" || k === "oil");
+      unitSel.innerHTML = k === "oil" ? `<option value="qt">qt</option><option value="gal">gal</option><option value="ltr">ltr</option>` : `<option value="gal">gal</option><option value="ltr">ltr</option>`;
+    };
+  }
   async function loadVehTrips() {
     $("vtSelBar").hidden = true;
+    loadVehExpenses();
     loadVehRecords();
     try {
       const d = await api(`/api/admin/vehicles/trips?from=${$("vtFrom").value}&to=${$("vtTo").value}`), tr = d.trips.filter((t) => t.returned);

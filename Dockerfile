@@ -7,7 +7,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 \
 RUN apt-get update && apt-get install -y --no-install-recommends tzdata && rm -rf /var/lib/apt/lists/* \
  && useradd -r -u 10001 -U app && mkdir -p /data && chown app:app /data
 # pypdf fills the official GSA Optional Form 108 (Daily Vehicle Use Record) without altering it
-RUN pip install --no-cache-dir "pypdf>=5,<7"
+# openpyxl writes the monthly fuel and mileage report as an Excel workbook
+RUN pip install --no-cache-dir "pypdf>=5,<7" "openpyxl>=3.1,<4"
 WORKDIR /app
 COPY app/ /app/
 COPY entrypoint.sh /usr/local/bin/entrypoint.sh
