@@ -3147,13 +3147,31 @@
       <label>Purpose of trip<input name="purpose" maxlength="300" placeholder="e.g. Equipment delivery to the regional office"></label>
       <div class="vf-radio"><label><input type="radio" name="use_type" value="official" checked> Official business</label><label><input type="radio" name="use_type" value="other"> Other authorized use</label></div>
       <div class="vf-2"><label>Authorized by<input name="authorized_by" maxlength="80" placeholder="Supervisor's name"></label>
-      <label><span>Passengers <span class="opt">(optional)</span></span><input name="passengers" maxlength="300" placeholder="Names, separated by commas"></label></div>`,
+      <label>Passengers<select name="pax_n"></select></label></div>
+      <div class="pax-names" id="paxNames"></div>`,
       [{ label: "Cancel" }, { label: "Book", cls: "primary-btn", submit: true, act: async (f) => {
-        const body = Object.fromEntries(["vehicle_id", "date", "start", "end", "departure", "destination", "purpose", "authorized_by", "passengers", "for_user_id"].map((k) => [k, fv(f, k)]));
+        const body = Object.fromEntries(["vehicle_id", "date", "start", "end", "departure", "destination", "purpose", "authorized_by", "for_user_id"].map((k) => [k, fv(f, k)]));
+        const pax = [...f.querySelectorAll("[data-pax]")].map((i) => i.value.trim());
+        if (pax.some((x) => !x)) throw new Error("Enter a name for each passenger, or choose fewer passengers.");
+        body.passengers = pax.join(", ");
         body.use_type = f.querySelector('[name="use_type"]:checked')?.value;
         await api("/api/vehicles/trips", { method: "POST", body: JSON.stringify(body) });
         toast("Vehicle booked"); if (body.date !== state.date) setDate(body.date); else await loadVehicles();
       } }]);
+    // passengers: how many (up to the vehicle's seats, less the driver), then a name box for each
+    const form = $("vmForm"), nSel = form.querySelector('[name="pax_n"]'), vSel = form.querySelector('[name="vehicle_id"]'), box = $("paxNames");
+    const fillN = () => {
+      const v = veh.list.find((x) => x.id === vSel.value), max = Math.max(0, (v?.seats || 8) - 1), cur = Math.min(+nSel.value || 0, max);
+      nSel.innerHTML = Array.from({ length: max + 1 }, (_, n) => `<option value="${n}" ${n === cur ? "selected" : ""}>${n ? n : "None"}</option>`).join("");
+      fillNames();
+    };
+    const fillNames = () => {
+      const keep = [...box.querySelectorAll("[data-pax]")].map((i) => i.value), n = +nSel.value || 0;
+      box.innerHTML = Array.from({ length: n }, (_, i) => `<label>Passenger ${i + 1}<input data-pax maxlength="60" value="${esc(keep[i] || "")}" placeholder="Full name"></label>`).join("");
+      box.hidden = !n;
+    };
+    vSel.addEventListener("change", fillN); nSel.addEventListener("change", () => { fillNames(); box.querySelector("[data-pax]:last-of-type")?.focus(); });
+    fillN();
   }
   const tripById = (id) => veh.mine.find((t) => t.id === id) || veh.trips.find((t) => t.id === id);
   function viewTrip(id) {

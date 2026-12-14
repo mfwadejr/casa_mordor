@@ -1135,3 +1135,6 @@ body.in-veh #whereGroup { display: none !important; }
 .veh-form input[type=radio]:focus-visible, .veh-form input[type=checkbox]:focus-visible { outline: 2px solid var(--navy); outline-offset: 2px; box-shadow: none; }
 .vf-radio { gap: 24px; padding: 2px 0; }
 .vf-radio label { white-space: nowrap; }
+.pax-names { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.pax-names[hidden] { display: none; }
+@media (max-width: 640px) { .pax-names { grid-template-columns: 1fr; } }
