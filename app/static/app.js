@@ -3069,6 +3069,7 @@
     const day = fmtDate(state.date, { weekday: "long", month: "long", day: "numeric", year: "numeric" });
     $("vehSub").textContent = day;
     $("vehEmpty").hidden = veh.list.length > 0; $("vehNew").hidden = !veh.list.length;
+    $("vehHint").hidden = !veh.list.length;   // nothing to click until there are vehicles
     // your trips: what to do next on each
     const open = veh.mine.filter((t) => !t.returned && t.date >= state.cfg.today || (t.picked_up && !t.returned));
     $("vehMine").hidden = !open.length;

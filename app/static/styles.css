@@ -1126,3 +1126,7 @@ body.in-veh #whereGroup { display: none !important; }
 .vt-selbar { display: flex; gap: 10px; align-items: center; background: #fff6e0; border: 1px solid #f0d48a; border-radius: 8px; padding: 6px 10px; margin: 0 0 8px; font-size: 13px; font-weight: 600; }
 .vt-selbar[hidden] { display: none; }
 .vt-pick { display: inline-flex; gap: 6px; align-items: center; font-weight: 400; }
+/* vehicles: line the hint and "Your trips" up with the card's title and calendar */
+.veh-hint { margin: 0 20px 10px; }
+.veh-hint[hidden] { display: none; }
+.veh-mine { margin: 0 20px 14px; }
