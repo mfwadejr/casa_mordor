@@ -1130,3 +1130,8 @@ body.in-veh #whereGroup { display: none !important; }
 .veh-hint { margin: 0 20px 10px; }
 .veh-hint[hidden] { display: none; }
 .veh-mine { margin: 0 20px 14px; }
+/* radio buttons and checkboxes keep their natural size (the general "inputs fill the row" rule stretched them into ovals) */
+.veh-form input[type=radio], .veh-form input[type=checkbox], .ck-tbl input[type=radio] { width: auto; min-width: 0; flex: none; margin: 0; padding: 0; box-shadow: none; }
+.veh-form input[type=radio]:focus-visible, .veh-form input[type=checkbox]:focus-visible { outline: 2px solid var(--navy); outline-offset: 2px; box-shadow: none; }
+.vf-radio { gap: 24px; padding: 2px 0; }
+.vf-radio label { white-space: nowrap; }

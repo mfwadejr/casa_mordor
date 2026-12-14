@@ -1216,7 +1216,7 @@
           .map(([v, t]) => `<option value="${v}" ${edRet(it) === v ? "selected" : ""}>${t}</option>`).join("")}</select></label></div>
         ${it.seat_id ? `<p class="hint">Saved cube: renumbering keeps its bookings and settings.</p>` : `<p class="hint">New cube: it becomes bookable (shared) when you save.</p>`}`
       : `<label>Label<input data-prop="label" value="${esc(it.label || "")}" maxlength="40" placeholder="${it.type === "corridor" ? "Corridor" : it.type === "room" ? "e.g. T130" : "e.g. Break room"}"></label>`
-        + (it.type === "room" ? `<label>Description <span class="opt">(optional)</span><input data-prop="sub" value="${esc(it.sub || "")}" maxlength="40" placeholder="e.g. Conference room"></label>
+        + (it.type === "room" ? `<label><span>Description <span class="opt">(optional)</span></span><input data-prop="sub" value="${esc(it.sub || "")}" maxlength="40" placeholder="e.g. Conference room"></label>
           ${it.bookable ? "" : `<label>Desks (occupants)<select data-prop="desks">${[0, 1, 2, 3, 4, 5, 6, 7, 8].map((n) => `<option value="${n}" ${(+it.desks || 0) === n ? "selected" : ""}>${n ? `${n} desk${n === 1 ? "" : "s"}` : "None"}</option>`).join("")}</select></label>`}
           ${+it.desks ? `<p class="hint">Each desk is its own space (${esc(deskNumber(it, 0, +it.desks))}${+it.desks > 1 ? `, ${esc(deskNumber(it, 1, +it.desks))}…` : ""}). Assign it to someone or leave it shared so it can be booked, like a cube. Click a desk to flip it. The office itself isn't booked.</p>`
             : `<label class="check"><input type="checkbox" data-prop="bookable" ${it.bookable ? "checked" : ""}> People can reserve this room</label>`}` : "")}
@@ -3147,7 +3147,7 @@
       <label>Purpose of trip<input name="purpose" maxlength="300" placeholder="e.g. Equipment delivery to the regional office"></label>
       <div class="vf-radio"><label><input type="radio" name="use_type" value="official" checked> Official business</label><label><input type="radio" name="use_type" value="other"> Other authorized use</label></div>
       <div class="vf-2"><label>Authorized by<input name="authorized_by" maxlength="80" placeholder="Supervisor's name"></label>
-      <label>Passengers <span class="opt">(optional)</span><input name="passengers" maxlength="300" placeholder="Names, separated by commas"></label></div>`,
+      <label><span>Passengers <span class="opt">(optional)</span></span><input name="passengers" maxlength="300" placeholder="Names, separated by commas"></label></div>`,
       [{ label: "Cancel" }, { label: "Book", cls: "primary-btn", submit: true, act: async (f) => {
         const body = Object.fromEntries(["vehicle_id", "date", "start", "end", "departure", "destination", "purpose", "authorized_by", "passengers", "for_user_id"].map((k) => [k, fv(f, k)]));
         body.use_type = f.querySelector('[name="use_type"]:checked')?.value;
@@ -3189,8 +3189,8 @@
       ${dailyDone ? `<details class="ck-done"><summary>Today's daily check was done by ${esc(dailyDone.by)} at ${fmt12(dailyDone.at)}. Check again (optional)</summary>${checkTable("Daily", veh.check.daily, false)}</details>`
                   : checkTable("Daily", veh.check.daily, true)}
       ${weeklyDue ? checkTable(`Weekly${v?.weekly_last ? ` <small>(last ${esc(fmtDate(v.weekly_last, { month: "short", day: "numeric" }))})</small>` : " <small>(due)</small>"}`, veh.check.weekly, true) : ""}
-      <label>Comments <span class="opt">(what action you took, or what the mechanic should look at)</span><textarea name="comments" rows="2" maxlength="500"></textarea></label>
-      <label>Condition <span class="opt">(dents, scratches or anything irregular; optional)</span><input name="condition" maxlength="500"></label>`,
+      <label><span>Comments <span class="opt">(what action you took, or what the mechanic should look at)</span></span><textarea name="comments" rows="2" maxlength="500"></textarea></label>
+      <label><span>Condition <span class="opt">(dents, scratches or anything irregular; optional)</span></span><input name="condition" maxlength="500"></label>`,
       [{ label: "Cancel" }, { label: "Record pick-up", cls: "primary-btn", submit: true, act: async (f) => {
         const checklist = {}; f.querySelectorAll('input[type=radio][name^="ck_"]:checked').forEach((r) => (checklist[r.name.slice(3)] = r.value));
         await api(`/api/vehicles/trips/${id}/pickup`, { method: "POST", body: JSON.stringify({ miles_out: fv(f, "miles_out"), checklist, comments: fv(f, "comments"), condition: fv(f, "condition") }) });
@@ -3204,11 +3204,11 @@
     vDialog(`Return ${t.vehicle}`, `
       <label>Odometer at arrival (${u})<input name="miles_in" inputmode="numeric" placeholder="Out at ${t.miles_out?.toLocaleString() ?? "?"}"></label>
       <label>Fuel level<select name="fuel"><option value="">Choose…</option>${["Full", "3/4", "1/2", "1/4", "Empty"].map((x) => `<option>${x}</option>`).join("")}</select></label>
-      <label>Defects noted while driving, or emergency road repairs <span class="opt">(optional)</span><textarea name="defects" rows="2" maxlength="500"></textarea></label>
+      <label><span>Defects noted while driving, or emergency road repairs <span class="opt">(optional)</span></span><textarea name="defects" rows="2" maxlength="500"></textarea></label>
       <div class="svc"><b>Service on this trip</b> <span class="opt">(optional)</span>
         <div class="svc-row"><span>Fuel added</span><input name="fuel_added" inputmode="decimal" placeholder="Amount"><select name="fuel_unit"><option value="gal">gal</option><option value="ltr">ltr</option></select><input name="fuel_cost" inputmode="decimal" placeholder="Cost $"></div>
         <div class="svc-row"><span>Oil added</span><input name="oil_added" inputmode="decimal" placeholder="Amount"><select name="oil_unit"><option value="qt">qt</option><option value="gal">gal</option><option value="ltr">ltr</option></select><input name="oil_cost" inputmode="decimal" placeholder="Cost $"></div></div>
-      <label>Other notes <span class="opt">(optional)</span><textarea name="notes" rows="2" maxlength="500" placeholder="Anything the next driver or the fleet manager should know"></textarea></label>
+      <label><span>Other notes <span class="opt">(optional)</span></span><textarea name="notes" rows="2" maxlength="500" placeholder="Anything the next driver or the fleet manager should know"></textarea></label>
       <label class="check"><input type="checkbox" name="attention"> Report a problem: takes ${esc(t.vehicle)} out of service until an administrator checks it</label>`,
       [{ label: "Cancel" }, { label: "Record return", cls: "primary-btn", submit: true, act: async (f) => {
         await api(`/api/vehicles/trips/${id}/return`, { method: "POST", body: JSON.stringify({ miles_in: fv(f, "miles_in"), fuel: fv(f, "fuel"), notes: fv(f, "notes"), defects: fv(f, "defects"),
