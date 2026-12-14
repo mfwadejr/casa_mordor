@@ -298,6 +298,7 @@
           <form class="filters" id="userForm" autocomplete="off">
             <label>First name<input id="nuFirst" maxlength="40" required></label>
             <label>Last name<input id="nuLast" maxlength="40" required></label>
+            <label><span>Job title <span class="opt">(optional)</span></span><input id="nuTitle" maxlength="60" placeholder="e.g. IT Specialist"></label>
             <label>Username<input id="nuUser" maxlength="30" required placeholder="From their name"></label>
             <label>Division<select id="nuOrg"></select></label>
             <label><span>Temporary password <span class="opt">(blank = generate)</span></span><input id="nuPw" maxlength="128" placeholder="Welcome-1234"></label>
@@ -426,14 +427,8 @@
         <!-- Vehicles -->
         <div class="admin-sec" id="sec-vehicles" hidden>
           <h3 class="sec-title">Fleet</h3>
-          <form class="filters veh-add" id="vehAddForm">
-            <label>Name<input id="vaName" maxlength="40" placeholder="Van 1" required></label>
-            <label>Plate<input id="vaPlate" maxlength="20" placeholder="G12-3456"></label>
-            <label>Type<input id="vaKind" maxlength="40" placeholder="Minivan"></label>
-            <label>Seats<input id="vaSeats" type="number" min="0" max="99" placeholder="7"></label>
-            <label>Odometer<input id="vaOdo" type="number" min="0" placeholder="41250"></label>
-            <button class="primary-btn" type="submit">Add vehicle</button>
-          </form>
+          <div class="veh-add"><button type="button" class="primary-btn" id="vehAdd">Add vehicle</button>
+            <span class="muted-sm">Each vehicle's details fill in the vehicle reports: the Daily Vehicle Use Record (OF 108), the Official Vehicle Report (DS-1892) and the monthly fuel and mileage report.</span></div>
           <label class="switch veh-qr-switch"><input type="checkbox" id="vqrOn"><span class="track" aria-hidden="true"></span>QR codes for vehicles <small class="muted">(off: no stickers, and scanned links just open the normal page)</small></label>
           <p class="muted-sm" id="vqrNote" hidden>Print a <b>QR code</b> for each vehicle and keep it on the dashboard or the key ring. Drivers scan it with their phone camera to start or end a trip, or book that vehicle. <button type="button" class="link-btn" id="vqrAll">Print QR codes for all vehicles</button></p>
           <div class="table-wrap"><table class="tbl" id="vehTbl"></table></div>

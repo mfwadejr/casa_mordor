@@ -1145,3 +1145,10 @@ body.in-veh #whereGroup { display: none !important; }
 .toast { z-index: 80; }
 .fit-note { color: #a15c00; font-weight: 500; font-size: 12px; }
 .fit-note:empty { display: none; }
+.veh-add { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; margin: 0 0 10px; }
+.vf-3 { display: grid; grid-template-columns: 90px 1fr 1fr; gap: 10px; }
+.vf-sec { font-size: 11px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); margin-top: 6px; border-top: 1px solid var(--line); padding-top: 10px; }
+.odo-in { display: flex; gap: 6px; } .odo-in input { flex: 1; min-width: 0; } .odo-in select { width: 70px; }
+.ok-txt { color: #1d7a4a; font-weight: 600; }
+#h2wFields[hidden] { display: none; }
+@media (max-width: 640px) { .vf-3 { grid-template-columns: 1fr; } }

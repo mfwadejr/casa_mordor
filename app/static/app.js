@@ -2436,6 +2436,7 @@
         const orgs = `<option value="">— None —</option>` + state.orgs.map((o) => `<option value="${esc(o.name)}" ${o.name === u.org ? "selected" : ""}>${esc(orgPath(o))}</option>`).join("");
         const html = `<form class="edit-user has-preview" id="editUserForm"><div class="eu-fields">
             <div class="row two"><label>First name<input id="euFirst" value="${esc(u.first_name)}" maxlength="40"></label><label>Last name<input id="euLast" value="${esc(u.last_name)}" maxlength="40"></label></div>
+            <label>Job title <span class="opt">(shows as "Operator/Title" on vehicle reports)</span><input id="euTitle" value="${esc(u.title || "")}" maxlength="60"></label>
             <label>Primary division<select id="euOrg">${orgs}</select></label>
             <div class="extra-orgs"><div class="lbl">Can also book for <span class="opt">(pick one or many)</span></div>
               ${orgPicker(u.extra_orgs || [], u.org)}
@@ -2451,7 +2452,7 @@
             <button type="submit" hidden></button></form>`;
         const saved = openDialog({ title: `Edit ${u.username}`, html, ok: "Save changes", cancel: "Cancel", isForm: true, wide: true, onOk: async () => {
           try {
-            await api(`/api/admin/users/${uid}`, { method: "PUT", body: JSON.stringify({ first_name: $("euFirst").value, last_name: $("euLast").value, org: $("euOrg").value, extra_orgs: pickedOrgs() }) });
+            await api(`/api/admin/users/${uid}`, { method: "PUT", body: JSON.stringify({ first_name: $("euFirst").value, last_name: $("euLast").value, title: $("euTitle").value, org: $("euOrg").value, extra_orgs: pickedOrgs() }) });
           } catch (e) { $("euMsg").className = "form-msg err"; $("euMsg").textContent = e.message; throw e; }
         } });
         wirePicker();
@@ -2525,11 +2526,11 @@
   }
   async function createUser(e) {
     e.preventDefault();
-    const body = { first_name: $("nuFirst").value, last_name: $("nuLast").value, username: $("nuUser").value.trim(),
+    const body = { first_name: $("nuFirst").value, last_name: $("nuLast").value, title: $("nuTitle").value, username: $("nuUser").value.trim(),
       org: $("nuOrg").value, password: $("nuPw").value, role: $("nuRole").value };
     try {
       const r = await api("/api/admin/users", { method: "POST", body: JSON.stringify(body) });
-      for (const i of ["nuFirst", "nuLast", "nuUser", "nuPw"]) $(i).value = ""; $("nuRole").value = "user"; delete $("nuUser").dataset.edited;
+      for (const i of ["nuFirst", "nuLast", "nuTitle", "nuUser", "nuPw"]) $(i).value = ""; $("nuRole").value = "user"; delete $("nuUser").dataset.edited;
       await loadUsers();
       await showInfo("Account created", `<p><b>${esc(r.username)}</b> can now sign in with this temporary password, then choose their own.</p><div class="temp-pw"><code>${esc(r.temp_password)}</code><button class="sm-btn" type="button" data-copy="${esc(r.temp_password)}">Copy</button></div>`);
     } catch (err) { toast(err.message, false); }
@@ -3148,6 +3149,8 @@
       <div class="vf-radio"><label><input type="radio" name="use_type" value="official" checked> Official business</label><label><input type="radio" name="use_type" value="other"> Other authorized use</label></div>
       <div class="vf-2"><label>Authorized by<input name="authorized_by" maxlength="80" placeholder="Supervisor's name"></label>
       <label>Passengers<select name="pax_n"></select></label></div>
+      <label class="check"><input type="checkbox" name="home_to_work"> Home-to-work trip <span class="opt">(needs the authorizing official's name and title)</span></label>
+      <div class="vf-2" id="h2wFields" hidden><label>Authorizing official<input name="h2w_official" maxlength="80"></label><label>Official's title<input name="h2w_title" maxlength="80"></label></div>
       <div class="pax-names" id="paxNames"></div>`,
       [{ label: "Cancel" }, { label: "Book", cls: "primary-btn", submit: true, act: async (f) => {
         const body = Object.fromEntries(["vehicle_id", "date", "start", "end", "departure", "destination", "purpose", "authorized_by", "for_user_id"].map((k) => [k, fv(f, k)]));
@@ -3155,10 +3158,13 @@
         if (pax.some((x) => !x)) throw new Error("Enter a name for each passenger, or choose fewer passengers.");
         body.passengers = pax.join(", ");
         body.use_type = f.querySelector('[name="use_type"]:checked')?.value;
+        body.home_to_work = f.querySelector('[name="home_to_work"]').checked;
+        if (body.home_to_work) { body.h2w_official = fv(f, "h2w_official"); body.h2w_title = fv(f, "h2w_title"); }
         await api("/api/vehicles/trips", { method: "POST", body: JSON.stringify(body) });
         toast("Vehicle booked"); if (body.date !== state.date) setDate(body.date); else await loadVehicles();
       } }]);
     // box 8 on the form is a fixed 10 pt Arial box: warn when purpose and destination won't fit, so nothing is cut off
+    $("vmForm").querySelector('[name="home_to_work"]').addEventListener("change", (e) => { $("h2wFields").hidden = !e.target.checked; if (e.target.checked) $("h2wFields").querySelector("input").focus(); });
     const fitCx = document.createElement("canvas").getContext("2d"); fitCx.font = "10px Arial";
     const pf = $("vmForm").querySelector('[name="purpose"]'), df = $("vmForm").querySelector('[name="destination"]');
     const fitNote = document.createElement("small"); fitNote.className = "fit-note"; pf.closest("label").appendChild(fitNote);
@@ -3188,7 +3194,8 @@
     const v = veh.list.find((x) => x.id === t.vehicle_id), u = v?.units || "mi";
     const row = (k, val) => val ? `<div class="vd-row"><span>${k}</span><b>${esc(String(val))}</b></div>` : "";
     vDialog(`${t.vehicle} · ${fmtDate(t.date, { weekday: "short", month: "short", day: "numeric" })}`, `<div class="vd">
-      ${row("Driver", t.name)}${row("Other drivers", (t.codrivers || []).join(", "))}${row("Booked", `${fmt12(t.start)}–${fmt12(t.end)}`)}${row("Departed", t.dep_time && fmt12(t.dep_time))}${row("Returned", t.arr_time && fmt12(t.arr_time))}
+      ${row("Driver", t.name + (t.driver_title ? `, ${t.driver_title}` : ""))}${row("Other drivers", (t.codrivers || []).join(", "))}
+      ${t.home_to_work ? row("Home-to-work", `Authorized by ${t.h2w_official}, ${t.h2w_title}`) : ""}${row("Booked", `${fmt12(t.start)}–${fmt12(t.end)}`)}${row("Departed", t.dep_time && fmt12(t.dep_time))}${row("Returned", t.arr_time && fmt12(t.arr_time))}
       ${row("From", t.departure)}${row("To", t.destination)}${row("Purpose", t.purpose)}
       ${t.use_type ? row("Use", t.use_type === "official" ? "Official business" : "Other authorized use") : ""}${row("Authorized by", t.authorized_by)}${row("Passengers", t.passengers)}
       ${t.miles_out != null ? row(`Odometer out (${u})`, t.miles_out.toLocaleString()) : ""}${t.miles_in != null ? row(`Odometer in (${u})`, t.miles_in.toLocaleString()) : ""}
@@ -3273,13 +3280,7 @@
     });
     $("vModal").addEventListener("keydown", (e) => { if (e.key === "Escape") $("vModal").hidden = true; });
     // admin
-    $("vehAddForm").addEventListener("submit", async (e) => {
-      e.preventDefault();
-      try {
-        await api("/api/admin/vehicles", { method: "POST", body: JSON.stringify({ name: $("vaName").value, plate: $("vaPlate").value, kind: $("vaKind").value, seats: $("vaSeats").value, odometer: $("vaOdo").value }) });
-        e.target.reset(); toast("Vehicle added"); await reloadConfig(); showVehTab(); loadVehAdmin();
-      } catch (er) { toast(er.message, false); }
-    });
+    $("vehAdd").addEventListener("click", () => editVehicle());
     $("vtripForm").addEventListener("submit", (e) => { e.preventDefault(); loadVehTrips(); });
     $("vtMonth").addEventListener("change", () => { if ($("vtMonth").value) { setVehMonth($("vtMonth").value); loadVehTrips(); } });
     ["vtFrom", "vtTo"].forEach((id) => $(id).addEventListener("change", () => { $("vtMonth").value = ""; }));
@@ -3315,30 +3316,45 @@
       document.body.appendChild(a); a.click(); a.remove();
     });
   }
+  // one form for every detail the vehicle reports need
+  function editVehicle(v) {
+    v = v || { units: "mi", status: "active" };
+    const f = (k, label, attrs = "") => `<label>${label}<input name="${k}" value="${esc(v[k] ?? "")}" ${attrs}></label>`;
+    vDialog(v.id ? `Edit ${v.name}` : "Add vehicle", `
+      <div class="vf-2">${f("name", "Name in Cubicle Hotel", 'maxlength="40" placeholder="Van 1"')}${f("kind", "Type", 'maxlength="40" placeholder="Minivan"')}</div>
+      <div class="vf-2">${f("seats", "Seats", 'type="number" min="0" max="99"')}<label>Odometer<span class="odo-in"><input name="odometer" type="number" min="0" value="${v.odometer ?? ""}"><select name="units"><option ${v.units !== "km" ? "selected" : ""}>mi</option><option ${v.units === "km" ? "selected" : ""}>km</option></select></span></label></div>
+      <div class="vf-sec">Identification</div>
+      <div class="vf-2">${f("plate", "GSA license plate (tag number)", 'maxlength="20"')}${f("unit_no", "Bureau vehicle unit number", 'maxlength="30"')}</div>
+      <div class="vf-2">${f("state", "State", 'maxlength="2" placeholder="VA" style="text-transform:uppercase"')}${f("state_plate", "State license plate number", 'maxlength="20"')}</div>
+      <div class="vf-2">${f("vin", "VIN", 'maxlength="17" style="text-transform:uppercase"')}${f("inventory", "Inventory number", 'maxlength="30"')}</div>
+      <div class="vf-3">${f("year", "Year", 'maxlength="4" inputmode="numeric" placeholder="2022"')}${f("make", "Make", 'maxlength="30" placeholder="Ford"')}${f("model", "Model", 'maxlength="30" placeholder="Transit Connect"')}</div>
+      <div class="vf-2">${f("office", "Office", 'maxlength="80" placeholder="DT/EI/NT"')}${f("fuel_type", "Fuel type", 'maxlength="20" placeholder="Gasoline"')}</div>
+      <div class="vf-sec">Status</div>
+      <div class="vf-2"><label>Status<select name="status"><option value="active" ${v.status === "active" ? "selected" : ""}>In service</option><option value="maintenance" ${v.status !== "active" ? "selected" : ""}>Out of service</option></select></label>
+      ${f("note", "Reason (when out of service)", 'maxlength="200"')}</div>`,
+      [{ label: "Cancel" }, { label: v.id ? "Save" : "Add vehicle", cls: "primary-btn", submit: true, act: async (form) => {
+        const body = Object.fromEntries([...form.querySelectorAll("[name]")].map((i) => [i.name, i.value]));
+        await api(v.id ? `/api/admin/vehicles/${v.id}` : "/api/admin/vehicles", { method: v.id ? "PUT" : "POST", body: JSON.stringify(body) });
+        toast(v.id ? "Saved" : "Vehicle added"); if (!v.id) { await reloadConfig(); showVehTab(); } loadVehAdmin();
+      } }]);
+  }
   // ----- Admin › Vehicles: the fleet, and the trip log measured the way Form 108 is -----
   async function loadVehAdmin() {
     const d = await api(`/api/vehicles?date=${state.cfg.today}`); veh.list = d.vehicles; veh.check = d.checklist;
     const t = $("vehTbl");
-    t.innerHTML = `<thead><tr><th>Name</th><th>Tag number</th><th>VIN</th><th>Inventory no.</th><th>Type</th><th>Seats</th><th>Odometer</th><th>Status</th><th></th></tr></thead><tbody>${
-      d.vehicles.map((v) => `<tr data-vid="${v.id}">
-        <td><input data-k="name" value="${esc(v.name)}" maxlength="40"></td><td><input data-k="plate" value="${esc(v.plate)}" maxlength="20" size="9"></td>
-        <td><input data-k="vin" value="${esc(v.vin)}" maxlength="17" size="17"></td><td><input data-k="inventory" value="${esc(v.inventory)}" maxlength="30" size="9"></td>
-        <td><input data-k="kind" value="${esc(v.kind)}" maxlength="40" size="9"></td><td><input data-k="seats" type="number" min="0" max="99" value="${v.seats}" style="width:58px"></td>
-        <td><span class="odo"><input data-k="odometer" type="number" min="0" value="${v.odometer}" style="width:96px"><select data-k="units"><option ${v.units === "mi" ? "selected" : ""}>mi</option><option ${v.units === "km" ? "selected" : ""}>km</option></select></span></td>
-        <td><select data-k="status"><option value="active" ${v.status === "active" ? "selected" : ""}>In service</option><option value="maintenance" ${v.status !== "active" ? "selected" : ""}>Out of service</option></select>
-          <input data-k="note" value="${esc(v.note)}" maxlength="200" placeholder="Reason" ${v.status === "active" ? "hidden" : ""}></td>
-        <td class="nowrap"><button class="sm-btn save" data-vsave>Save</button> ${state.cfg.vehicle_qr ? `<button class="sm-btn" data-vqr title="Print a QR code sticker for this vehicle">QR code</button>` : ""} <button class="sm-btn danger" data-vdel>Delete</button></td></tr>`).join("")
-      || `<tr><td colspan="9" class="muted">No vehicles yet. Add the first one above.</td></tr>`}</tbody>`;
+    t.innerHTML = `<thead><tr><th>Vehicle</th><th>GSA plate</th><th>Bureau unit no.</th><th>Year, make, model</th><th>Office</th><th>Odometer</th><th>Status</th><th></th></tr></thead><tbody>${
+      d.vehicles.map((v) => `<tr data-vid="${v.id}"><td><b>${esc(v.name)}</b><br><small class="muted">${esc([v.kind, v.seats ? `${v.seats} seats` : ""].filter(Boolean).join(" · "))}</small></td>
+        <td>${esc(v.plate)}</td><td>${esc(v.unit_no || "")}</td><td>${esc([v.year, v.make, v.model].filter(Boolean).join(" "))}</td><td>${esc(v.office || "")}</td>
+        <td>${Number(v.odometer).toLocaleString()} ${v.units}</td>
+        <td>${v.status === "active" ? `<span class="ok-txt">In service</span>` : `<span class="veh-oos">Out of service</span>${v.note ? `<br><small class="muted">${esc(v.note)}</small>` : ""}`}</td>
+        <td class="nowrap"><button class="sm-btn" data-vedit>Edit</button> ${state.cfg.vehicle_qr ? `<button class="sm-btn" data-vqr title="Print a QR code sticker for this vehicle">QR code</button> ` : ""}<button class="sm-btn danger" data-vdel>Delete</button></td></tr>`).join("")
+      || `<tr><td colspan="8" class="muted">No vehicles yet. Click Add vehicle.</td></tr>`}</tbody>`;
     $("vqrOn").checked = !!state.cfg.vehicle_qr; $("vqrNote").hidden = !state.cfg.vehicle_qr;
-    t.querySelectorAll('[data-k="status"]').forEach((s) => s.addEventListener("change", () => { s.nextElementSibling.hidden = s.value === "active"; }));
     t.onclick = async (e) => {
       const tr = e.target.closest("tr[data-vid]"); if (!tr) return;
       const vid = tr.dataset.vid, v = d.vehicles.find((x) => x.id === vid);
       try {
-        if (e.target.matches("[data-vsave]")) {
-          const body = {}; tr.querySelectorAll("[data-k]").forEach((i) => (body[i.dataset.k] = i.value));
-          await api(`/api/admin/vehicles/${vid}`, { method: "PUT", body: JSON.stringify(body) }); toast("Saved"); loadVehAdmin();
-        }
+        if (e.target.matches("[data-vedit]")) editVehicle(v);
         if (e.target.matches("[data-vdel]") && await confirmBox(`Delete ${v.name}?`, "Its past trips stay in the trip log.", "Delete", "Keep")) {
           await api(`/api/admin/vehicles/${vid}`, { method: "DELETE" }); toast("Deleted"); await reloadConfig(); showVehTab(); loadVehAdmin();
         }

@@ -307,6 +307,18 @@ def vehicle_tables(conn):
                  "attention INTEGER NOT NULL DEFAULT 0, picked_up TEXT NOT NULL DEFAULT '', returned TEXT NOT NULL DEFAULT '', "
                  "created TEXT NOT NULL)")
     conn.execute("CREATE INDEX IF NOT EXISTS vtrips_day ON vtrips(day, vehicle_id)")
+    # details the other vehicle forms ask for (DS-1892, the monthly fuel and mileage report)
+    have = {r[1] for r in conn.execute("PRAGMA table_info(vehicles)")}
+    for col in ("unit_no", "state", "state_plate", "year", "make", "model", "office", "fuel_type"):
+        if col not in have:
+            conn.execute(f"ALTER TABLE vehicles ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
+    have = {r[1] for r in conn.execute("PRAGMA table_info(vtrips)")}
+    for col, decl in (("driver_title", "TEXT NOT NULL DEFAULT ''"), ("home_to_work", "INTEGER NOT NULL DEFAULT 0"),
+                      ("h2w_official", "TEXT NOT NULL DEFAULT ''"), ("h2w_title", "TEXT NOT NULL DEFAULT ''")):
+        if col not in have:
+            conn.execute(f"ALTER TABLE vtrips ADD COLUMN {col} {decl}")
+    if "title" not in {r[1] for r in conn.execute("PRAGMA table_info(users)")}:   # job title, for "Operator/Title"
+        conn.execute("ALTER TABLE users ADD COLUMN title TEXT NOT NULL DEFAULT ''")
     # saved Daily Vehicle Use Records (OF 108): one per driver, vehicle and day (a second part past 16 trips)
     conn.execute("CREATE TABLE IF NOT EXISTS vrecords (vehicle_id TEXT NOT NULL, day TEXT NOT NULL, user_id TEXT NOT NULL, "
                  "part INTEGER NOT NULL DEFAULT 1, driver TEXT NOT NULL, vehicle TEXT NOT NULL, trips INTEGER NOT NULL, "
@@ -361,7 +373,8 @@ def vehicle_checks(conn, vid, day):
 def vehicle_public(r):
     return {"id": r["id"], "name": r["name"], "plate": r["plate"], "kind": r["kind"], "seats": r["seats"],
             "odometer": r["odometer"], "status": r["status"], "note": r["note"], "sort": r["sort"],
-            "vin": r["vin"], "inventory": r["inventory"], "units": r["units"]}
+            "vin": r["vin"], "inventory": r["inventory"], "units": r["units"],
+            **{k: r[k] for k in ("unit_no", "state", "state_plate", "year", "make", "model", "office", "fuel_type") if k in r.keys()}}
 
 
 def trip_public(r, viewer, vehicle_name=""):
@@ -377,6 +390,7 @@ def trip_public(r, viewer, vehicle_name=""):
         out.update(user_id=r["user_id"], codrivers=[x for x in r["codrivers"].split("\n") if x], purpose=r["purpose"], booked_by=r["booked_by"], miles_out=r["miles_out"], miles_in=r["miles_in"],
                    fuel=r["fuel"], notes=r["notes"], attention=bool(r["attention"]), departure=r["departure"],
                    use_type=r["use_type"], authorized_by=r["authorized_by"], passengers=r["passengers"],
+                   driver_title=r["driver_title"], home_to_work=bool(r["home_to_work"]), h2w_official=r["h2w_official"], h2w_title=r["h2w_title"],
                    # actual departure / arrival times (Form 108 box 10), when recorded
                    dep_time=r["picked_up"][11:16] if r["picked_up"] else "", arr_time=r["returned"][11:16] if r["returned"] else "",
                    checklist=json.loads(r["checklist"] or "{}"), condition=r["condition"], comments=r["comments"], defects=r["defects"],
@@ -904,6 +918,7 @@ def user_public(r):
     return {"id": r["id"], "username": r["username"], "first_name": r["first_name"],
             "last_name": r["last_name"], "name": f"{r['first_name']} {r['last_name']}",
             "org": r["org"] or "", "must_change": bool(r["must_change"]),
+            "title": (r["title"] if "title" in r.keys() else "") or "",
             "is_admin": bool(r["is_admin"]) if "is_admin" in r.keys() else False,
             "can_book_any": bool(r["can_book_any"]) if "can_book_any" in r.keys() else False,
             "books_for_all": books_for_all(r),
@@ -2288,10 +2303,11 @@ class Handler(SimpleHTTPRequestHandler):
             uid = secrets.token_hex(8)
             extra = clean_extra_orgs(conn, p.get("extra_orgs") or [])
             conn.execute("INSERT INTO users (id, username, first_name, last_name, org, pw_hash, must_change, disabled, "
-                         "created_at, is_admin, can_book_any, books_for_all, extra_orgs) VALUES (?,?,?,?,?,?,1,0,?,?,?,?,?)",
+                         "created_at, is_admin, can_book_any, books_for_all, extra_orgs, title) VALUES (?,?,?,?,?,?,1,0,?,?,?,?,?,?)",
                          (uid, username, first, last, str(p.get("org", "")).strip()[:80], hash_password(pw),
                           now_local().isoformat(timespec="seconds"),
-                          *ROLES.get(p.get("role") or ("admin" if p.get("is_admin") else "user"), (0, 0, 0)), extra))
+                          *ROLES.get(p.get("role") or ("admin" if p.get("is_admin") else "user"), (0, 0, 0)), extra,
+                          str(p.get("title", "")).strip()[:60]))
         self.send_json(201, {"id": uid, "username": username, "temp_password": pw})
 
     def admin_reset_password(self, uid, p):
@@ -2330,9 +2346,10 @@ class Handler(SimpleHTTPRequestHandler):
                                       (uid,)).fetchone()[0]
                 if not others:
                     raise ApiError(400, "There must always be at least one active administrator.")
+            title = str(p.get("title", row["title"] if "title" in row.keys() else "")).strip()[:60]
             conn.execute("UPDATE users SET first_name=?, last_name=?, org=?, disabled=?, is_admin=?, can_book_any=?, "
-                         "books_for_all=?, extra_orgs=? WHERE id=?",
-                         (first, last, org, disabled, is_admin, can_any, for_all, extra, uid))
+                         "books_for_all=?, extra_orgs=?, title=? WHERE id=?",
+                         (first, last, org, disabled, is_admin, can_any, for_all, extra, title, uid))
             # cubes assigned to this person show their current name
             conn.execute("UPDATE seats SET assigned_to=? WHERE assigned_user_id=?", (f"{first} {last}", uid))
             if disabled:
@@ -2621,6 +2638,12 @@ class Handler(SimpleHTTPRequestHandler):
             if not authorized:
                 raise ApiError(400, "Add who authorized the trip.")
             passengers = str(p.get("passengers", "")).strip()[:300]
+            h2w = 1 if p.get("home_to_work") else 0
+            h2w_official, h2w_title = str(p.get("h2w_official", "")).strip()[:80], str(p.get("h2w_title", "")).strip()[:80]
+            if h2w and not (h2w_official and h2w_title):
+                raise ApiError(400, "A home-to-work trip needs the name and title of the authorizing official.")
+            if not h2w:
+                h2w_official = h2w_title = ""
             clash = conn.execute("SELECT name, start_min, end_min FROM vtrips WHERE vehicle_id=? AND day=? AND start_min<? AND end_min>?",
                                  (v["id"], d.isoformat(), e, s)).fetchone()
             if clash:   # checked and saved under one lock, so two people can't both get the same time
@@ -2628,9 +2651,11 @@ class Handler(SimpleHTTPRequestHandler):
             tid = secrets.token_hex(8)
             name = f"{target['first_name']} {target['last_name']}".strip()
             conn.execute("INSERT INTO vtrips (id, vehicle_id, user_id, name, booked_by, day, start_min, end_min, destination, purpose, created, "
-                         "departure, use_type, authorized_by, passengers) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                         "departure, use_type, authorized_by, passengers, driver_title, home_to_work, h2w_official, h2w_title) "
+                         "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                          (tid, v["id"], target["id"], name, by, d.isoformat(), s, e, dest, purpose,
-                          now_local().isoformat(timespec="seconds"), departure, use_type, authorized, passengers))
+                          now_local().isoformat(timespec="seconds"), departure, use_type, authorized, passengers,
+                          (target["title"] if "title" in target.keys() else "") or "", h2w, h2w_official, h2w_title))
             row = conn.execute("SELECT * FROM vtrips WHERE id=?", (tid,)).fetchone()
         self.send_json(201, {"trip": trip_public(row, user, v["name"])})
 
@@ -2751,22 +2776,32 @@ class Handler(SimpleHTTPRequestHandler):
             seats, odo = max(0, min(99, int(p.get("seats") or 0))), max(0, int(str(p.get("odometer") or 0).replace(",", "")))
         except ValueError:
             raise ApiError(400, "Seats and odometer must be numbers.")
+        extra = {k: str(p.get(k, "")).strip()[:lim] for k, lim in (("unit_no", 30), ("state", 2), ("state_plate", 20), ("year", 4),
+                                                                   ("make", 30), ("model", 30), ("office", 80), ("fuel_type", 20))}
+        extra["state"] = extra["state"].upper()
+        if extra["year"] and not re.fullmatch(r"(19|20)\d\d", extra["year"]):
+            raise ApiError(400, "Year should be four digits, e.g. 2022.")
+        if extra["state"] and not re.fullmatch(r"[A-Z]{2}", extra["state"]):
+            raise ApiError(400, "State is the two-letter abbreviation, e.g. VA.")
         units = p.get("units", "mi")
         if units not in ("mi", "km"):
             raise ApiError(400, "Odometer units are mi or km.")
         vals = (name, str(p.get("plate", "")).strip()[:20], str(p.get("kind", "")).strip()[:40], seats, odo, status,
-                str(p.get("note", "")).strip()[:200], str(p.get("vin", "")).strip().upper()[:17], str(p.get("inventory", "")).strip()[:30], units)
+                str(p.get("note", "")).strip()[:200], str(p.get("vin", "")).strip().upper()[:17], str(p.get("inventory", "")).strip()[:30], units,
+                *[extra[k] for k in ("unit_no", "state", "state_plate", "year", "make", "model", "office", "fuel_type")])
         with _db_lock, db() as conn:
             if conn.execute("SELECT 1 FROM vehicles WHERE name=? COLLATE NOCASE AND id<>?", (name, vid or "")).fetchone():
                 raise ApiError(400, f"There is already a vehicle called {name}.")
             if vid:
-                if not conn.execute("UPDATE vehicles SET name=?, plate=?, kind=?, seats=?, odometer=?, status=?, note=?, vin=?, inventory=?, units=? WHERE id=?",
+                if not conn.execute("UPDATE vehicles SET name=?, plate=?, kind=?, seats=?, odometer=?, status=?, note=?, vin=?, inventory=?, units=?, "
+                                    "unit_no=?, state=?, state_plate=?, year=?, make=?, model=?, office=?, fuel_type=? WHERE id=?",
                                     (*vals, vid)).rowcount:
                     raise ApiError(404, "That vehicle no longer exists.")
             else:
                 vid = secrets.token_hex(6)
                 sort = conn.execute("SELECT COALESCE(MAX(sort),0)+1 FROM vehicles").fetchone()[0]
-                conn.execute("INSERT INTO vehicles (name, plate, kind, seats, odometer, status, note, vin, inventory, units, id, sort) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                conn.execute("INSERT INTO vehicles (name, plate, kind, seats, odometer, status, note, vin, inventory, units, unit_no, state, "
+                             "state_plate, year, make, model, office, fuel_type, id, sort) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                              (*vals, vid, sort))
             v = conn.execute("SELECT * FROM vehicles WHERE id=?", (vid,)).fetchone()
         self.send_json(200, {"vehicle": vehicle_public(v)})
@@ -2796,6 +2831,7 @@ class Handler(SimpleHTTPRequestHandler):
         start = parse_day(q.get("from") or (end - timedelta(days=29)).isoformat(), "from date")
         with db() as conn:
             vplates = conn.execute("SELECT id, name, plate FROM vehicles").fetchall()
+            conn_vehicles = [dict(r) for r in conn.execute("SELECT * FROM vehicles")]
             names = {v["id"]: v["name"] for v in vplates}
             rows = conn.execute("SELECT * FROM vtrips WHERE day BETWEEN ? AND ? ORDER BY day DESC, start_min DESC",
                                 (start.isoformat(), end.isoformat())).fetchall()
@@ -2807,7 +2843,10 @@ class Handler(SimpleHTTPRequestHandler):
                     "Authorized by", "Booked from", "Booked to", "Time dep", "Time arr", "Travel time (h)",
                     "Odometer dep", "Odometer arr", "Distance", "Passengers", "Fuel at return", "Problem reported", "Notes", "Booked by",
                     "Checklist: action taken", "Checklist: mechanic required", "Condition", "Comments", "Defects / road repairs",
-                    "Fuel added", "Fuel unit", "Fuel cost", "Oil added", "Oil unit", "Oil cost"])
+                    "Fuel added", "Fuel unit", "Fuel cost", "Oil added", "Oil unit", "Oil cost",
+                    "Driver title", "Other drivers", "Home-to-work", "Authorizing official", "Official's title",
+                    "Bureau vehicle unit number", "State", "State plate", "Year", "Make", "Model", "Vehicle office"])
+        vinfo = {v["id"]: v for v in conn_vehicles}
         labels = {k: l for k, l, _ in CHECK_DAILY + CHECK_WEEKLY}
         tag = {v["id"]: v["plate"] for v in vplates}
         for t in trips:
@@ -2823,7 +2862,9 @@ class Handler(SimpleHTTPRequestHandler):
                         t["condition"], t["comments"], t["defects"],
                         "" if t["fuel_added"] is None else t["fuel_added"], t["fuel_unit"] if t["fuel_added"] is not None else "",
                         "" if t["fuel_cost"] is None else t["fuel_cost"], "" if t["oil_added"] is None else t["oil_added"],
-                        t["oil_unit"] if t["oil_added"] is not None else "", "" if t["oil_cost"] is None else t["oil_cost"]])
+                        t["oil_unit"] if t["oil_added"] is not None else "", "" if t["oil_cost"] is None else t["oil_cost"],
+                        t["driver_title"], "; ".join(t["codrivers"]), "Yes" if t["home_to_work"] else "", t["h2w_official"], t["h2w_title"],
+                        *[(vinfo.get(t["vehicle_id"]) or {}).get(k, "") for k in ("unit_no", "state", "state_plate", "year", "make", "model", "office")]])
         body = buf.getvalue().encode("utf-8-sig")
         self.send_response(200); self._responded = True
         self.send_header("Content-Type", "text/csv; charset=utf-8")
