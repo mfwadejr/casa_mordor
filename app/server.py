@@ -1383,6 +1383,13 @@ class Handler(SimpleHTTPRequestHandler):
                     return self.admin_delete_vehicle(m.group(1))
                 if method == "GET" and path == "/api/admin/vehicles/trips":
                     return self.admin_vehicle_trips(q)
+                if method == "POST" and path == "/api/admin/vehicles/trips/delete":
+                    return self.admin_delete_trips(self.read_json())
+                if method == "PUT" and path == "/api/admin/vehicles/qr":
+                    with _db_lock, db() as conn:
+                        on = bool(self.read_json().get("on"))
+                        conn.execute("INSERT OR REPLACE INTO settings VALUES ('vehicle_qr', ?)", ("1" if on else "0",))
+                    return self.send_json(200, {"vehicle_qr": on})
                 if method == "GET" and path == "/api/admin/users":
                     return self.admin_users()
                 if method == "POST" and path == "/api/admin/users":
@@ -1442,6 +1449,7 @@ class Handler(SimpleHTTPRequestHandler):
             "now": now_local().isoformat(timespec="minutes"), "timezone": cfg["timezone"],
             "seats": seats, "closures": closures, "organizations": orgs, "locations": locations, "offices": office_list(conn),
             "vehicles": conn.execute("SELECT COUNT(*) FROM vehicles").fetchone()[0],
+            "vehicle_qr": (conn.execute("SELECT value FROM settings WHERE key='vehicle_qr'").fetchone() or ["0"])[0] == "1",
             "needs_setup": needs_setup})
 
     def list_range(self, q):
@@ -2634,6 +2642,15 @@ class Handler(SimpleHTTPRequestHandler):
                 raise ApiError(400, f"This vehicle has {n} upcoming booking(s). Cancel them first, or mark it out of service.")
             conn.execute("DELETE FROM vehicles WHERE id=?", (vid,))
         self.send_json(200, {"ok": True})
+
+    def admin_delete_trips(self, p):
+        """Remove trips outright (test records, mistakes), whatever their state."""
+        ids = [str(i) for i in (p.get("ids") or []) if re.fullmatch(r"[0-9a-f]{16}", str(i))]
+        if not ids:
+            raise ApiError(400, "Choose the trips to delete.")
+        with _db_lock, db() as conn:
+            n = conn.execute(f"DELETE FROM vtrips WHERE id IN ({','.join('?' * len(ids))})", ids).rowcount
+        self.send_json(200, {"deleted": n})
 
     def admin_vehicle_trips(self, q):
         end = parse_day(q.get("to") or today_local().isoformat(), "to date")

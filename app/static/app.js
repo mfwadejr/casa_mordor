@@ -1036,7 +1036,8 @@
     }
     document.body.classList.remove("locked");
     for (const m of ["authModal", "setupModal"]) $(m).hidden = true;
-    if (vehicleLinkId()) { if (state.user) openVehicleLink().catch((e) => toast(e.message, false)); else openAuth("in", "Sign in to pick up, return or book the vehicle."); }
+    if (vehicleLinkId() && !state.cfg.vehicle_qr) history.replaceState(null, "", location.pathname + location.search);
+    else if (vehicleLinkId()) { if (state.user) openVehicleLink().catch((e) => toast(e.message, false)); else openAuth("in", "Sign in to pick up, return or book the vehicle."); }
   }
 
   // ------------------------------------------------------------------
@@ -3243,6 +3244,21 @@
     $("vtripForm").addEventListener("submit", (e) => { e.preventDefault(); loadVehTrips(); });
     $("vtMonth").addEventListener("change", () => { if ($("vtMonth").value) { setVehMonth($("vtMonth").value); loadVehTrips(); } });
     ["vtFrom", "vtTo"].forEach((id) => $(id).addEventListener("change", () => { $("vtMonth").value = ""; }));
+    $("vqrOn").addEventListener("change", async (e) => {
+      try { await api("/api/admin/vehicles/qr", { method: "PUT", body: JSON.stringify({ on: e.target.checked }) }); await reloadConfig(); loadVehAdmin(); toast(e.target.checked ? "QR codes on" : "QR codes off"); }
+      catch (er) { e.target.checked = !e.target.checked; toast(er.message, false); }
+    });
+    $("vtripTbl").addEventListener("change", (e) => {
+      if (e.target.id === "vtAll") $("vtripTbl").querySelectorAll("[data-vtsel]").forEach((c) => (c.checked = e.target.checked));
+      vtSelSync();
+    });
+    $("vtSelNone").addEventListener("click", () => { $("vtripTbl").querySelectorAll("[data-vtsel], #vtAll").forEach((c) => (c.checked = false)); vtSelSync(); });
+    $("vtDel").addEventListener("click", async () => {
+      const ids = [...$("vtripTbl").querySelectorAll("[data-vtsel]:checked")].map((c) => c.dataset.vtsel);
+      if (!ids.length || !(await confirmBox(`Delete ${ids.length} trip${ids.length === 1 ? "" : "s"}?`, "They're removed from the trip log, the reports and the forms for good. Use this for test records and mistakes. A vehicle's odometer isn't changed. Correct it in the fleet table if a test trip raised it.", "Delete", "Keep"))) return;
+      try { const r = await api("/api/admin/vehicles/trips/delete", { method: "POST", body: JSON.stringify({ ids }) }); toast(`${r.deleted} trip${r.deleted === 1 ? "" : "s"} deleted`); loadVehTrips(); }
+      catch (er) { toast(er.message, false); }
+    });
     $("vqrAll").addEventListener("click", () => (veh.list.length ? printVehicleQR(veh.list) : toast("Add a vehicle first.", false)));
     $("vtReport").addEventListener("click", () => printMonthly().catch((e) => toast(e.message, false)));
     $("vtCsv").addEventListener("click", async () => {
@@ -3264,8 +3280,9 @@
         <td><span class="odo"><input data-k="odometer" type="number" min="0" value="${v.odometer}" style="width:96px"><select data-k="units"><option ${v.units === "mi" ? "selected" : ""}>mi</option><option ${v.units === "km" ? "selected" : ""}>km</option></select></span></td>
         <td><select data-k="status"><option value="active" ${v.status === "active" ? "selected" : ""}>In service</option><option value="maintenance" ${v.status !== "active" ? "selected" : ""}>Out of service</option></select>
           <input data-k="note" value="${esc(v.note)}" maxlength="200" placeholder="Reason" ${v.status === "active" ? "hidden" : ""}></td>
-        <td class="nowrap"><button class="sm-btn save" data-vsave>Save</button> <button class="sm-btn" data-vprint title="Print Form 108 for a day or a month">Form 108</button> <button class="sm-btn" data-vqr title="Print a QR code sticker for this vehicle">QR code</button> <button class="sm-btn danger" data-vdel>Delete</button></td></tr>`).join("")
+        <td class="nowrap"><button class="sm-btn save" data-vsave>Save</button> <button class="sm-btn" data-vprint title="Print Form 108 for a day or a month">Form 108</button> ${state.cfg.vehicle_qr ? `<button class="sm-btn" data-vqr title="Print a QR code sticker for this vehicle">QR code</button>` : ""} <button class="sm-btn danger" data-vdel>Delete</button></td></tr>`).join("")
       || `<tr><td colspan="9" class="muted">No vehicles yet. Add the first one above.</td></tr>`}</tbody>`;
+    $("vqrOn").checked = !!state.cfg.vehicle_qr; $("vqrNote").hidden = !state.cfg.vehicle_qr;
     t.querySelectorAll('[data-k="status"]').forEach((s) => s.addEventListener("change", () => { s.nextElementSibling.hidden = s.value === "active"; }));
     t.onclick = async (e) => {
       const tr = e.target.closest("tr[data-vid]"); if (!tr) return;
@@ -3287,7 +3304,12 @@
   }
   const tripMinutes = (t) => (t.dep_time && t.arr_time ? toMin(t.arr_time) - toMin(t.dep_time) : 0);
   const tripDistance = (t) => (t.miles_in != null && t.miles_out != null ? t.miles_in - t.miles_out : 0);
+  function vtSelSync() {
+    const n = $("vtripTbl").querySelectorAll("[data-vtsel]:checked").length;
+    $("vtSelBar").hidden = !n; $("vtSelN").textContent = `${n} trip${n === 1 ? "" : "s"} selected`;
+  }
   async function loadVehTrips() {
+    $("vtSelBar").hidden = true;
     try {
       const d = await api(`/api/admin/vehicles/trips?from=${$("vtFrom").value}&to=${$("vtTo").value}`), tr = d.trips.filter((t) => t.returned);
       // per vehicle, Form 108's totals: trips made (14), travel time (15), plus distance from the odometer (12) and the kind of use (8)
@@ -3301,8 +3323,8 @@
         <tbody>${[...by].map(([n, g]) => `<tr><td><b>${esc(n)}</b></td><td>${g.n}</td><td>${hm(g.min)}</td><td>${g.dist.toLocaleString()} ${g.units}</td><td>${g.off}</td><td>${g.oth}</td><td>${g.prob || ""}</td></tr>`).join("")
           || `<tr><td colspan="7" class="muted">No completed trips in these dates.</td></tr>`}
           ${by.size > 1 ? `<tr class="tot"><td>All vehicles</td><td>${tot.n}</td><td>${hm(tot.min)}</td><td></td><td>${tot.off}</td><td>${tot.oth}</td><td>${tot.prob || ""}</td></tr>` : ""}</tbody>
-        <tbody class="vt-trips"><tr><th colspan="7">Trips${upcoming ? ` <small class="muted">(${upcoming} booked or still out, not counted above)</small>` : ""}</th></tr>
-          ${d.trips.map((t) => `<tr><td>${esc(fmtDate(t.date, { month: "short", day: "numeric" }))} · ${esc(t.vehicle)}</td><td>${esc(t.name)}</td>
+        <tbody class="vt-trips"><tr><th colspan="7">${d.trips.length ? `<input type="checkbox" id="vtAll" aria-label="Select all trips"> ` : ""}Trips${upcoming ? ` <small class="muted">(${upcoming} booked or still out, not counted above)</small>` : ""}</th></tr>
+          ${d.trips.map((t) => `<tr><td><label class="vt-pick"><input type="checkbox" data-vtsel="${t.id}"> ${esc(fmtDate(t.date, { month: "short", day: "numeric" }))} · ${esc(t.vehicle)}</label></td><td>${esc(t.name)}</td>
             <td>${t.dep_time ? `${fmt12(t.dep_time)}–${t.arr_time ? fmt12(t.arr_time) : "out"}` : `<span class="muted">booked ${fmt12(t.start)}–${fmt12(t.end)}</span>`}</td>
             <td>${t.returned ? `${tripDistance(t).toLocaleString()}` : ""}</td><td colspan="2">${esc(t.departure)} → ${esc(t.destination)}<br><small class="muted">${esc(t.purpose)} · ${t.use_type === "other" ? "Other authorized use" : "Official business"} · authorized by ${esc(t.authorized_by)}</small></td>
             <td>${t.attention ? `⚠ ${esc(t.notes)}` : esc(t.notes || "")}</td></tr>`).join("")}</tbody>`;
@@ -3417,6 +3439,7 @@
   async function openVehicleLink() {
     const id = vehicleLinkId(); if (!id || !state.user) return;
     history.replaceState(null, "", location.pathname + location.search);
+    if (!state.cfg.vehicle_qr) return;   // QR codes switched off: a scanned link just opens the normal page
     if (state.date !== state.cfg.today) setDate(state.cfg.today);
     switchView("vehicles"); await loadVehicles();
     const v = veh.list.find((x) => x.id === id);

@@ -1122,3 +1122,7 @@ body.in-veh #whereGroup { display: none !important; }
   .vm-row { flex-direction: column; align-items: stretch; } .vm-act { justify-content: flex-start; }
 }
 @media (max-width: 640px) { html, body { overflow-x: hidden; max-width: 100%; } }
+.veh-qr-switch { margin: 4px 0 6px; }
+.vt-selbar { display: flex; gap: 10px; align-items: center; background: #fff6e0; border: 1px solid #f0d48a; border-radius: 8px; padding: 6px 10px; margin: 0 0 8px; font-size: 13px; font-weight: 600; }
+.vt-selbar[hidden] { display: none; }
+.vt-pick { display: inline-flex; gap: 6px; align-items: center; font-weight: 400; }

@@ -434,7 +434,8 @@
             <label>Odometer<input id="vaOdo" type="number" min="0" placeholder="41250"></label>
             <button class="primary-btn" type="submit">Add vehicle</button>
           </form>
-          <p class="muted-sm">Print a <b>QR code</b> for each vehicle and keep it on the dashboard or the key ring. Drivers scan it with their phone camera to pick up, return or book that vehicle. <button type="button" class="link-btn" id="vqrAll">Print QR codes for all vehicles</button></p>
+          <label class="switch veh-qr-switch"><input type="checkbox" id="vqrOn"><span class="track" aria-hidden="true"></span>QR codes for vehicles <small class="muted">(off: no stickers, and scanned links just open the normal page)</small></label>
+          <p class="muted-sm" id="vqrNote" hidden>Print a <b>QR code</b> for each vehicle and keep it on the dashboard or the key ring. Drivers scan it with their phone camera to pick up, return or book that vehicle. <button type="button" class="link-btn" id="vqrAll">Print QR codes for all vehicles</button></p>
           <div class="table-wrap"><table class="tbl" id="vehTbl"></table></div>
           <h3 class="sec-title">Trip log</h3>
           <form class="filters" id="vtripForm">
@@ -445,6 +446,7 @@
 <button class="ghost-btn" type="button" id="vtReport">Print monthly report</button>
                         <button class="ghost-btn" type="button" id="vtCsv">Export CSV</button>
           </form>
+          <div class="vt-selbar" id="vtSelBar" hidden><span id="vtSelN"></span><button type="button" class="sm-btn danger" id="vtDel">Delete selected</button><button type="button" class="sm-btn" id="vtSelNone">Clear</button></div>
           <div class="table-wrap"><table class="tbl" id="vtripTbl"></table></div>
         </div>
 
