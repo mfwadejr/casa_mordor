@@ -3158,6 +3158,15 @@
         await api("/api/vehicles/trips", { method: "POST", body: JSON.stringify(body) });
         toast("Vehicle booked"); if (body.date !== state.date) setDate(body.date); else await loadVehicles();
       } }]);
+    // box 8 on the form is a fixed 10 pt Arial box: warn when purpose and destination won't fit, so nothing is cut off
+    const fitCx = document.createElement("canvas").getContext("2d"); fitCx.font = "10px Arial";
+    const pf = $("vmForm").querySelector('[name="purpose"]'), df = $("vmForm").querySelector('[name="destination"]');
+    const fitNote = document.createElement("small"); fitNote.className = "fit-note"; pf.closest("label").appendChild(fitNote);
+    const fitCheck = () => {
+      const txt = pf.value.trim() + (df.value.trim() ? ` - ${df.value.trim()}` : ""), over = fitCx.measureText(txt).width > 112;
+      fitNote.textContent = over ? "Too long for box 8 on the Daily Vehicle Use Record: the end of the purpose and destination will be cut off on the form. Try shortening it." : "";
+    };
+    pf.addEventListener("input", fitCheck); df.addEventListener("input", fitCheck);
     // passengers: how many (up to the vehicle's seats, less the driver), then a name box for each
     const form = $("vmForm"), nSel = form.querySelector('[name="pax_n"]'), vSel = form.querySelector('[name="vehicle_id"]'), box = $("paxNames");
     const fillN = () => {
@@ -3282,6 +3291,10 @@
       const r = e.target.closest("[data-vrec]"); if (!r) return;
       const [vid, day, uid] = r.dataset.vrec.split("|"); openUseRecord(vid, day, uid).catch((er) => toast(er.message, false));
     });
+    $("vrecTbl").addEventListener("click", (e) => {
+      const r = e.target.closest("[data-vrec]"); if (!r) return;
+      const [vid, day, uid, part] = r.dataset.vrec.split("|"); openUseRecord(vid, day, uid, +part || 1);
+    });
     $("vtripTbl").addEventListener("change", (e) => {
       if (e.target.id === "vtAll") $("vtripTbl").querySelectorAll("[data-vtsel]").forEach((c) => (c.checked = e.target.checked));
       vtSelSync();
@@ -3341,8 +3354,20 @@
     const n = $("vtripTbl").querySelectorAll("[data-vtsel]:checked").length;
     $("vtSelBar").hidden = !n; $("vtSelN").textContent = `${n} trip${n === 1 ? "" : "s"} selected`;
   }
+  async function loadVehRecords() {
+    try {
+      const d = await api(`/api/admin/vehicles/records?from=${$("vtFrom").value}&to=${$("vtTo").value}`);
+      $("vrecTbl").innerHTML = !d.available ? `<tr><td class="muted">The form filler isn't installed on this server yet. Update to the latest image.</td></tr>`
+        : `<thead><tr><th>Date</th><th>Vehicle</th><th>Driver</th><th>Trips</th><th>Saved</th><th></th></tr></thead><tbody>${d.records.map((r) => `<tr>
+          <td>${esc(fmtDate(r.day, { weekday: "short", month: "short", day: "numeric", year: "numeric" }))}</td><td>${esc(r.vehicle)}</td><td>${esc(r.driver)}</td><td>${r.trips}${r.part > 1 ? ` <small class="muted">(page ${r.part})</small>` : ""}</td>
+          <td class="muted">${esc(String(r.updated).slice(0, 16).replace("T", " "))}</td>
+          <td><button type="button" class="sm-btn" data-vrec="${r.vehicle_id}|${r.day}|${r.user_id}|${r.part}">Open PDF</button></td></tr>`).join("")
+          || `<tr><td colspan="6" class="muted">No saved records in these dates. A record is saved each time a trip ends.</td></tr>`}</tbody>`;
+    } catch (e) { toast(e.message, false); }
+  }
   async function loadVehTrips() {
     $("vtSelBar").hidden = true;
+    loadVehRecords();
     try {
       const d = await api(`/api/admin/vehicles/trips?from=${$("vtFrom").value}&to=${$("vtTo").value}`), tr = d.trips.filter((t) => t.returned);
       // per vehicle, Form 108's totals: trips made (14), travel time (15), plus distance from the odometer (12) and the kind of use (8)
@@ -3385,61 +3410,15 @@
       <script>window.onload = () => setTimeout(() => window.print(), 200);<\/script></body></html>`);
     w.document.close();
   }
-  // Form 108, Daily Vehicle Use Record: one vehicle, one day, laid out like the paper form for printing and signing
-  function form108Page(v, day, list) {
-    const trips = list.filter((t) => t.vehicle_id === v.id && t.date === day).map((t) => ({ ...t, units: v.units })).sort((a, b) => (a.dep_time || a.start).localeCompare(b.dep_time || b.start));
-    const drivers = [...new Set(trips.flatMap((t) => [t.name, ...(t.codrivers || [])]))].slice(0, 3), first = trips.find((t) => t.miles_out != null);
-    const rows = [...trips, ...Array(Math.max(0, 16 - trips.length)).fill(null)];
-    const total = trips.reduce((a, t) => a + tripMinutes(t), 0), made = trips.filter((t) => t.returned).length, cell = (x) => esc(x ?? "");
-    return `<div class="page">
-      <table><tr><td class="t" rowspan="2" style="width:17%">DAILY VEHICLE<br>USE RECORD</td><td colspan="2"><div class="lbl">(1) VEHICLE IDENTIFICATION NUMBER (VIN)</div><div class="v">${cell(v.vin)}</div></td><td colspan="2"><div class="lbl">(3) TAG NUMBER</div><div class="v">${cell(v.plate)}</div></td></tr>
-      <tr><td colspan="2" rowspan="2"><div class="lbl">(2)</div>${[0, 1, 2].map((i) => `<div class="v" style="min-height:12px">${cell(drivers[i])}</div><div class="sig"></div><div class="lbl" style="text-align:center">DRIVER ${i + 1} (Signature)</div>`).join("")}</td>
-        <td><div class="lbl">(4) DATE</div><div class="v">${esc(fmtDate(day, { month: "2-digit", day: "2-digit", year: "numeric" }))}</div></td><td><div class="lbl">(5) INVENTORY NUMBER</div><div class="v">${cell(v.inventory)}</div></td></tr>
-      <tr><td class="t">PART I:<br>TRIP RECORD</td><td colspan="2"><div class="lbl">(6) ODOMETER READING BEGINNING OF DAY</div><div class="v"><span class="box">${v.units === "km" ? "✓" : ""}</span> km &nbsp; <span class="box">${v.units !== "km" ? "✓" : ""}</span> mi &nbsp;&nbsp; ${first ? first.miles_out.toLocaleString() : ""}</div></td></tr></table>
-      <table class="rows" style="border-top:0"><thead>
-        <tr><th rowspan="2" style="width:13%">(7)<br>POINT OF DEPARTURE</th><th colspan="2">(8) PURPOSE OF TRIP<br>(INCLUDE DESTINATION)</th><th rowspan="2" style="width:9%">(9)<br>AUTHORIZED BY</th><th colspan="2">(10) TIME</th><th rowspan="2" style="width:7%">(11)<br>TRAVEL TIME</th><th colspan="2">(12) ODOMETER READING</th><th rowspan="2" style="width:15%">(13)<br>SIGNATURE OF PASSENGER</th></tr>
-        <tr><th style="width:15%">OFFICIAL BUSINESS</th><th style="width:15%">OTHER AUTHORIZED USE</th><th>DEP</th><th>ARR</th><th>DEP</th><th>ARR</th></tr></thead><tbody>
-        ${rows.map((t) => t ? `<tr><td>${cell(t.departure)}</td>
-          <td>${t.use_type !== "other" ? `${cell(t.purpose)} — ${cell(t.destination)}` : ""}</td><td>${t.use_type === "other" ? `${cell(t.purpose)} — ${cell(t.destination)}` : ""}</td>
-          <td>${cell(t.authorized_by)}</td><td class="c">${t.dep_time ? fmt12(t.dep_time) : ""}</td><td class="c">${t.arr_time ? fmt12(t.arr_time) : ""}</td>
-          <td class="c">${tripMinutes(t) ? hm(tripMinutes(t)) : ""}</td><td class="c">${t.miles_out != null ? t.miles_out.toLocaleString() : ""}</td><td class="c">${t.miles_in != null ? t.miles_in.toLocaleString() : ""}</td>
-          <td style="font-size:9.5px">${cell(t.passengers)}</td></tr>` : `<tr>${"<td></td>".repeat(10)}</tr>`).join("")}
-      </tbody></table>
-      <table style="border-top:0"><tr><td><div class="lbl">(14) TOTAL NUMBER OF TRIPS MADE</div><div class="v">${made || ""}</div></td></tr><tr><td><div class="lbl">(15) TOTAL TRAVEL TIME</div><div class="v">${total ? hm(total) : ""}</div></td></tr></table></div>
-      ${form108Back(trips)}`;
-  }
-  // back of the form: Part II checklist (the day's checks combined, worst mark wins), comments, Part III defects, Part IV service
-  function form108Back(trips) {
-    const rank = { checked: 1, action: 2, mechanic: 3 }, mark = {};
-    for (const t of trips) for (const [k, m] of Object.entries(t.checklist || {})) if (!mark[k] || rank[m] > rank[mark[k]]) mark[k] = m;
-    const x = (k, m, ok = true) => (!ok ? `<td class="shade"></td>` : `<td class="c">${mark[k] === m ? "✓" : ""}</td>`);
-    const rowsOf = (items) => items.map((c) => `<tr><td>${esc(c.label)}</td>${x(c.key, "checked")}${x(c.key, "action")}${x(c.key, "mechanic", c.mechanic)}</tr>`).join("");
-    const join = (k) => trips.filter((t) => t[k]).map((t) => `${esc(t.name)}: ${esc(t[k])}`).join("<br>");
-    const svc = trips.filter((t) => t.fuel_added != null || t.oil_added != null).slice(0, 4);
-    const money = (v) => (v != null ? `$${Number(v).toFixed(2)}` : "");
-    const svcRows = [...svc, ...Array(Math.max(0, 4 - svc.length)).fill(null)].map((t) => t ? `<tr>
-        <td class="c">${t.fuel_added != null && t.fuel_unit === "ltr" ? t.fuel_added : ""}</td><td class="c">${t.fuel_added != null && t.fuel_unit === "gal" ? t.fuel_added : ""}</td><td class="c">${t.fuel_added != null ? money(t.fuel_cost) : ""}</td>
-        <td class="c">${t.oil_added != null && t.oil_unit === "ltr" ? t.oil_added : ""}</td><td class="c">${t.oil_added != null && t.oil_unit !== "ltr" ? `${t.oil_added}${t.oil_unit === "qt" ? " qt" : ""}` : ""}</td><td class="c">${t.oil_added != null ? money(t.oil_cost) : ""}</td>
-        <td class="c">${t.units === "km" ? (t.miles_in ?? "") : ""}</td><td class="c">${t.units !== "km" ? (t.miles_in != null ? t.miles_in.toLocaleString() : "") : ""}</td></tr>` : `<tr>${"<td>&nbsp;</td>".repeat(8)}</tr>`).join("");
-    return `<div class="page back"><div class="lbl">OPTIONAL FORM 108 BACK</div><table class="bk"><tr><td style="width:56%;padding:0;vertical-align:top">
-      <table class="ck"><tr><th colspan="4" style="text-align:left;font-size:12px">PART II: DRIVER'S DAILY AND WEEKLY PREVENTIVE MAINTENANCE CHECKLIST</th></tr>
-        <tr><th style="text-align:left">PART II-A: Driver check daily and take required action:</th><th>(16)<br>CHECKED</th><th>(17)<br>ACTION TAKEN<br><small>(see comments)</small></th><th>(18)<br>MECHANIC REQUIRED<br><small>(see comments)</small></th></tr>
-        ${rowsOf(veh.check.daily)}<tr><th colspan="4" style="text-align:left">PART II-B: Driver check weekly and take required action:</th></tr>${rowsOf(veh.check.weekly)}
-        <tr><td colspan="4" style="height:70px"><div class="lbl">CONDITION (report any irregular conditions such as dents or scratches)</div>${join("condition")}</td></tr></table></td>
-      <td style="padding:0;vertical-align:top"><table class="ck">
-        <tr><td style="height:80px"><div class="lbl">(19) COMMENTS</div>${join("comments")}</td></tr><tr><td style="height:30px"><div class="lbl">(20) DRIVER'S SIGNATURE</div></td></tr>
-        <tr><th>PART III: VEHICLE OPERATION</th></tr><tr><td style="height:70px"><div class="lbl">(21) Report defects noted during operation of vehicle or any emergency road repairs made:</div>${join("defects")}</td></tr>
-        <tr><td style="height:30px"><div class="lbl">(22) DRIVER'S SIGNATURE</div></td></tr><tr><th>PART IV: SERVICE</th></tr>
-        <tr><td style="padding:0"><table class="ck"><tr><th colspan="3">(23) FUEL ADDED</th><th colspan="3">(24) OIL ADDED</th><th colspan="2">(25) ODOMETER READING</th></tr>
-          <tr><th>ltr</th><th>gal</th><th>cost</th><th>ltr</th><th>gal / qt</th><th>cost</th><th>km</th><th>mi</th></tr>${svcRows}</table></td></tr>
-        <tr><td style="height:30px"><div class="lbl">(26) DRIVER(S) SIGNATURE(S)</div></td></tr><tr><td style="height:60px"><div class="lbl">(27) COMMENTS</div>${join("notes")}</td></tr></table></td></tr></table></div>`;
-  }
-  // Daily Vehicle Use Record (OF 108): one driver, one vehicle, one day
-  async function openUseRecord(vehicleId, day, userId) {
-    const d = await api(`/api/vehicles/record?vehicle_id=${vehicleId}&date=${day}${userId ? `&user_id=${userId}` : ""}`);
-    if (!d.trips.length) return toast("There are no trips on that record.", false);
-    veh.check = d.checklist;
-    printWindow(`Daily Vehicle Use Record ${d.vehicle.name} ${day} ${d.trips[0].name}`, form108Page(d.vehicle, day, d.trips));
+  // Daily Vehicle Use Record (OF 108): GSA's form filled in by the server; one driver, one vehicle, one day
+  async function openUseRecord(vehicleId, day, userId, part = 1) {
+    const w = window.open("", "_blank");   // opened now, while the click still counts, so pop-up blockers allow it
+    try {
+      const r = await fetch(`/api/vehicles/record.pdf?vehicle_id=${vehicleId}&date=${day}&part=${part}${userId ? `&user_id=${userId}` : ""}`, { headers: { "X-Session-Token": state.token } });
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || "Couldn't open the record.");
+      const url = URL.createObjectURL(await r.blob());
+      if (w) w.location = url; else location.assign(url);
+    } catch (e) { w?.close(); toast(e.message, false); }
   }
   // monthly report: Form 108's totals per vehicle, day by day, and for the whole fleet
   async function printMonthly() {

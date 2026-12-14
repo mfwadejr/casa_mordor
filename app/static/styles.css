@@ -1143,3 +1143,5 @@ body.in-veh #whereGroup { display: none !important; }
 /* a confirmation always sits on top of the form that asked for it; short messages show above any pop-up */
 #modal { z-index: 70; }
 .toast { z-index: 80; }
+.fit-note { color: #a15c00; font-weight: 500; font-size: 12px; }
+.fit-note:empty { display: none; }

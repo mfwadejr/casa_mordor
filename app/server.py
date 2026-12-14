@@ -22,6 +22,7 @@ import uuid
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+import of108
 from urllib.parse import parse_qs, urlparse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -306,6 +307,10 @@ def vehicle_tables(conn):
                  "attention INTEGER NOT NULL DEFAULT 0, picked_up TEXT NOT NULL DEFAULT '', returned TEXT NOT NULL DEFAULT '', "
                  "created TEXT NOT NULL)")
     conn.execute("CREATE INDEX IF NOT EXISTS vtrips_day ON vtrips(day, vehicle_id)")
+    # saved Daily Vehicle Use Records (OF 108): one per driver, vehicle and day (a second part past 16 trips)
+    conn.execute("CREATE TABLE IF NOT EXISTS vrecords (vehicle_id TEXT NOT NULL, day TEXT NOT NULL, user_id TEXT NOT NULL, "
+                 "part INTEGER NOT NULL DEFAULT 1, driver TEXT NOT NULL, vehicle TEXT NOT NULL, trips INTEGER NOT NULL, "
+                 "updated TEXT NOT NULL, PRIMARY KEY (vehicle_id, day, user_id, part))")
     # Form 108 (Daily Vehicle Use Record) fields
     have = {r[1] for r in conn.execute("PRAGMA table_info(vehicles)")}
     for col, decl in (("vin", "TEXT NOT NULL DEFAULT ''"), ("inventory", "TEXT NOT NULL DEFAULT ''"), ("units", "TEXT NOT NULL DEFAULT 'mi'")):
@@ -378,6 +383,69 @@ def trip_public(r, viewer, vehicle_name=""):
                    fuel_added=r["fuel_added"], fuel_unit=r["fuel_unit"], fuel_cost=r["fuel_cost"],
                    oil_added=r["oil_added"], oil_unit=r["oil_unit"], oil_cost=r["oil_cost"])
     return out
+
+
+RECORDS_DIR = os.path.join(os.path.dirname(os.path.abspath(DB_PATH)), "records")
+
+
+def record_path(vehicle_id, day, user_id, part=1):
+    return os.path.join(RECORDS_DIR, f"OF108_{day}_{vehicle_id}_{user_id}" + (f"_part{part}" if part > 1 else "") + ".pdf")
+
+
+def record_trips(conn, vehicle_id, day, user_id):
+    """One driver's trips in one vehicle on one day, as the form needs them, in the order driven."""
+    rows = conn.execute("SELECT * FROM vtrips WHERE vehicle_id=? AND day=? AND user_id=? AND picked_up<>'' "
+                        "ORDER BY picked_up, start_min", (vehicle_id, day, user_id)).fetchall()
+    out = []
+    for r in rows:
+        t = dict(r)
+        t["checklist"] = json.loads(r["checklist"] or "{}")
+        t["dep_time"] = r["picked_up"][11:16]
+        t["arr_time"] = r["returned"][11:16] if r["returned"] else ""
+        t["minutes"] = None
+        if r["returned"]:
+            t["minutes"] = max(0, int((datetime.fromisoformat(r["returned"]) - datetime.fromisoformat(r["picked_up"])).total_seconds() // 60))
+        t["returned"] = bool(r["returned"])
+        out.append(t)
+    return out
+
+
+def build_records(conn, vehicle_id, day, user_id):
+    """Fill OF 108 for this driver/vehicle/day; returns [(part, pdf bytes)]. 16 trips per form."""
+    v = conn.execute("SELECT * FROM vehicles WHERE id=?", (vehicle_id,)).fetchone()
+    trips = record_trips(conn, vehicle_id, day, user_id)
+    if not v or not trips:
+        return []
+    vd = dict(v)
+    return [(i // of108.ROWS + 1, of108.fill(vd, date.fromisoformat(day), trips[i:i + of108.ROWS], vd.get("units") or "mi"))
+            for i in range(0, len(trips), of108.ROWS)]
+
+
+def save_records(conn, vehicle_id, day, user_id):
+    """Save (or refresh) the completed record after a trip ends; removes it when no trips are left."""
+    if not of108.available():
+        return
+    os.makedirs(RECORDS_DIR, exist_ok=True)
+    done = [t for t in record_trips(conn, vehicle_id, day, user_id) if t["returned"]]
+    parts = build_records(conn, vehicle_id, day, user_id) if done else []
+    v = conn.execute("SELECT name FROM vehicles WHERE id=?", (vehicle_id,)).fetchone()
+    driver = conn.execute("SELECT first_name||' '||last_name FROM users WHERE id=?", (user_id,)).fetchone()
+    for part, pdf in parts:
+        tmp = record_path(vehicle_id, day, user_id, part) + ".tmp"
+        with open(tmp, "wb") as fh:
+            fh.write(pdf)
+        os.replace(tmp, record_path(vehicle_id, day, user_id, part))
+        n = min(of108.ROWS, len(done) - (part - 1) * of108.ROWS)
+        conn.execute("INSERT OR REPLACE INTO vrecords VALUES (?,?,?,?,?,?,?,?)",
+                     (vehicle_id, day, user_id, part, (driver[0] if driver else "").strip(), v["name"] if v else "",
+                      max(0, n), now_local().isoformat(timespec="seconds")))
+    for (part,) in conn.execute("SELECT part FROM vrecords WHERE vehicle_id=? AND day=? AND user_id=? AND part>?",
+                                (vehicle_id, day, user_id, len(parts))).fetchall():
+        try:
+            os.remove(record_path(vehicle_id, day, user_id, part))
+        except FileNotFoundError:
+            pass
+    conn.execute("DELETE FROM vrecords WHERE vehicle_id=? AND day=? AND user_id=? AND part>?", (vehicle_id, day, user_id, len(parts)))
 
 
 def rooms_open_to_everyone(conn):
@@ -1288,6 +1356,8 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.vehicles_day(q, self.require_user())
             if method == "GET" and path == "/api/vehicles/mine":
                 return self.vehicle_trips_mine(self.require_user())
+            if method == "GET" and path == "/api/vehicles/record.pdf":
+                return self.vehicle_record_pdf(q, self.require_user())
             if method == "GET" and path == "/api/vehicles/record":
                 return self.vehicle_record(q, self.require_user())
             if method == "POST" and path == "/api/vehicles/trips":
@@ -1386,6 +1456,8 @@ class Handler(SimpleHTTPRequestHandler):
                     return self.admin_delete_vehicle(m.group(1))
                 if method == "GET" and path == "/api/admin/vehicles/trips":
                     return self.admin_vehicle_trips(q)
+                if method == "GET" and path == "/api/admin/vehicles/records":
+                    return self.admin_vehicle_records(q)
                 if method == "POST" and path == "/api/admin/vehicles/trips/delete":
                     return self.admin_delete_trips(self.read_json())
                 if method == "PUT" and path == "/api/admin/vehicles/qr":
@@ -2457,6 +2529,41 @@ class Handler(SimpleHTTPRequestHandler):
                              "checklist": {"daily": [{"key": k, "label": l, "mechanic": m} for k, l, m in CHECK_DAILY],
                                            "weekly": [{"key": k, "label": l, "mechanic": m} for k, l, m in CHECK_WEEKLY]}})
 
+    def vehicle_record_pdf(self, q, user):
+        """The official OF 108 for one driver/vehicle/day: the saved copy once a trip has ended, filled live otherwise."""
+        if not of108.available():
+            raise ApiError(503, "The form filler isn't installed on this server. Update to the latest image.")
+        d = parse_day(q.get("date", ""))
+        uid, vid = str(q.get("user_id") or user["id"]), str(q.get("vehicle_id", ""))
+        if uid != user["id"] and not (user["is_admin"] or books_for_all(user)):
+            raise ApiError(403, "You can only open your own records.")
+        try:
+            part = max(1, int(q.get("part") or 1))
+        except ValueError:
+            part = 1
+        with db() as conn:
+            parts = dict(build_records(conn, vid, d.isoformat(), uid)) if not os.path.exists(record_path(vid, d.isoformat(), uid, part)) else None
+        if parts is None:
+            with open(record_path(vid, d.isoformat(), uid, part), "rb") as fh:
+                body = fh.read()
+        elif part in parts:
+            body = parts[part]
+        else:
+            raise ApiError(404, "There's no record for that driver, vehicle and day yet. It's filled in once a trip has started.")
+        self.send_response(200); self._responded = True
+        self.send_header("Content-Type", "application/pdf")
+        self.send_header("Content-Disposition", f'inline; filename="OF108_{d.isoformat()}.pdf"')
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+
+    def admin_vehicle_records(self, q):
+        end = parse_day(q.get("to") or today_local().isoformat(), "to date")
+        start = parse_day(q.get("from") or (end - timedelta(days=29)).isoformat(), "from date")
+        with db() as conn:
+            rows = conn.execute("SELECT * FROM vrecords WHERE day BETWEEN ? AND ? ORDER BY day DESC, vehicle, driver, part",
+                                (start.isoformat(), end.isoformat())).fetchall()
+        self.send_json(200, {"records": [dict(r) for r in rows], "available": of108.available()})
+
     def vehicle_trips_mine(self, user):
         since = (today_local() - timedelta(days=14)).isoformat()
         with db() as conn:
@@ -2627,6 +2734,7 @@ class Handler(SimpleHTTPRequestHandler):
                              (n, fuel, notes, attention, stamp, defects, fa, fu, fc, oa, ou, oc, tid))
                 if v:
                     conn.execute("UPDATE vehicles SET odometer=MAX(odometer, ?) WHERE id=?", (n, v["id"]))
+                    save_records(conn, t["vehicle_id"], t["day"], t["user_id"])   # the completed record is saved as each trip ends
                     if attention:   # a reported problem takes it off the road until an admin clears it
                         conn.execute("UPDATE vehicles SET status='maintenance', note=? WHERE id=?", (f"Reported by {t['name']}: {defects or notes}"[:200], v["id"]))
             row = conn.execute("SELECT * FROM vtrips WHERE id=?", (tid,)).fetchone()
@@ -2677,7 +2785,10 @@ class Handler(SimpleHTTPRequestHandler):
         if not ids:
             raise ApiError(400, "Choose the trips to delete.")
         with _db_lock, db() as conn:
+            touched = conn.execute(f"SELECT DISTINCT vehicle_id, day, user_id FROM vtrips WHERE id IN ({','.join('?' * len(ids))})", ids).fetchall()
             n = conn.execute(f"DELETE FROM vtrips WHERE id IN ({','.join('?' * len(ids))})", ids).rowcount
+            for r in touched:   # the saved records follow: rebuilt without the deleted trips, or removed
+                save_records(conn, r["vehicle_id"], r["day"], r["user_id"])
         self.send_json(200, {"deleted": n})
 
     def admin_vehicle_trips(self, q):
